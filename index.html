@@ -89,14 +89,14 @@ function link(id,isHost){
     if(!conn){conn=api;$('status').textContent='手機連線成功';}
     if(m.t==='hi')api.send({t:'ok'});
     else if(m.t==='go')startRace();
-    else if(m.t==='s'){opp.pos=m.pos;opp.hp=m.hp;}
-    else if(m.t==='out'){opp.out=m.time;opp.hp=0;}
+    else if(m.t==='s'){opp.pos=m.pos;opp.hp=m.hp;opp.seen=Date.now();}
+    else if(m.t==='out'){opp.out=opp.pos=m.dist;opp.hp=0;}
   });
   setInterval(()=>{
     if(!c.connected)return;
     if(conn){
       api.send({t:'p'});
-      if(Date.now()-seen>10000){conn=null;if(s.state==='drive')opp.out=0;$('status').textContent='對手已離線';}
+      if(Date.now()-seen>10000){conn=null;if(opp.out===null)opp.out=opp.pos;$('status').textContent='對手已離線';}
     }else if(!isHost)api.send({t:'hi'});
   },1000);
 }
@@ -108,7 +108,7 @@ function host(){
   link(room,true);
   new QRCode($('qr'),{text:location.origin+location.pathname+'?join='+room,width:200,height:200});
 }
-function startRace(){reset('count');opp={pos:0,hp:3,out:null};crank();}
+function startRace(){reset('count');opp={pos:0,hp:3,out:null,seen:Date.now()};crank();}
 if(join){
   document.body.classList.add('guest');mode='race';keys.sw=true;reset('lobby');
   link(join,false);
@@ -197,7 +197,8 @@ function update(dt){
     if(!join){if(press&&conn&&conn.open){send({t:'go'});startRace();}else if(x<-.5)reset('menu');}
   }else if(s.state==='count'){s.hold+=dt;if(s.hold>=3){s.state='drive';startOK();}}
   else if(s.state==='over'){
-    if(press){if(mode==='race'&&conn&&conn.open)reset('lobby');else if(!join){$('qr').style.display='none';reset('menu');}}
+    if(mode==='race'&&opp.out===null&&Date.now()-opp.seen>15000)opp.out=opp.pos;
+    if(press&&!(mode==='race'&&opp.out===null)){if(mode==='race'&&conn&&conn.open)reset('lobby');else if(!join){$('qr').style.display='none';reset('menu');}}
   }else if(!sw&&s.offT>.2&&mode==='endless')reset('off');
   else if(s.state==='off'){if(sw)reset('ready');}
   else if(s.state==='ready'){if(press){s.state='crank';s.hold=0;crank();}}
@@ -209,12 +210,11 @@ function update(dt){
     }
   }else if(s.state==='drive'){
     s.raceT+=dt;drive(dt,x,y);
-    if(mode==='race'&&opp.out!==null&&s.state==='drive'){s.state='over';s.v=0;}
   }else if(s.state==='crash'){s.hold+=dt;if(s.hold>1.6)s.state='over';}
   if(mode==='race'){
     sendT+=dt;
-    if(s.state==='drive'&&sendT>.2){sendT=0;send({t:'s',pos:s.pos,hp:s.hp});}
-    if(s.state==='over'&&!s.sent){s.sent=true;send({t:'out',time:s.raceT});}
+    if(s.state==='drive'&&sendT>.2){sendT=0;send({t:'s',pos:s.odo,hp:s.hp});}
+    if(s.state==='over'&&!s.sent){s.sent=true;send({t:'out',dist:s.odo});}
   }
   prevSw=sw;prevBtn=btn;prevY=y;prevX=x;
   $('joy').textContent=`搖桿 左右 ${Math.round(x*100)}　前後 ${Math.round(y*100)}`;
@@ -236,7 +236,7 @@ function drive(dt,x,y){
   s.x=Math.max(70,Math.min(350,s.x+(s.skid>0?x*(160+30*up[1])+s.drift*80:x*(260+40*up[1]))*dt));
   s.pos+=s.v*dt;
   const moved=Math.abs(s.v)*dt;
-  s.odo+=moved;
+  s.odo=mode==='race'?Math.max(s.odo,s.pos):s.odo+moved;
   s.fuel-=moved/(RANGE*(1+.1*up[2]));
   if(Math.abs(s.v)<1)s.fuel-=dt/(IDLE*(1+.1*up[2]));   // 停在原地怠速耗油   // 油量只隨行駛距離消耗，滿油可跑 1000m
 
@@ -377,18 +377,31 @@ function draw(){
   if(s.state==='crank'){text('發動中…',300,30);box(110,320,200*Math.min(1,s.hold/2),14,'#f2c230');}
   if(mode==='race'&&s.state==='drive'){
     text(`血量 ${'♥'.repeat(s.hp)}`,70,20,'#ff5a4d');
-    text(`對手 ${'♥'.repeat(opp.hp)}　${opp.pos|0} m`,95,18);
+    text(`對手 ${opp.out===null?'♥'.repeat(opp.hp):'已出局'}　${opp.pos|0} m`,95,18);
     if(s.stun>0)text(`修車中 ${Math.ceil(s.stun)}`,300,34,'#f2c230');
   }
   if(s.state==='over'){
-    box(30,200,360,220,'#000c');
-    text(mode==='race'?(won()?'你贏了！':'你輸了'):'遊戲結束',260,36,'#ff5a4d');text('Game Over',305,36,'#ff5a4d');
-    text(`行駛距離 ${s.odo|0} m`,355);text('按下按鈕繼續',405,18,'#f2c230');
+    box(30,180,360,260,'#000d');
+    if(mode!=='race'){
+      text('遊戲結束',250,36,'#ff5a4d');text('Game Over',295,36,'#ff5a4d');
+      text(`行駛距離 ${s.odo|0} m`,355);text('按下按鈕繼續',405,18,'#f2c230');
+    }else if(opp.out===null){
+      text('你出局了',240,32,'#ff5a4d');text(`你的距離 ${s.odo|0} m`,295);
+      text(`對手還在開：${opp.pos|0} m`,345,20);text('等待對手結束…',405,18,'#f2c230');
+    }else{
+      text(result(),230,32,'#ff5a4d');
+      const me=['你',s.odo|0],op=['對手',opp.out|0];
+      (me[1]>=op[1]?[me,op]:[op,me]).forEach((q,i)=>text(`第 ${me[1]===op[1]?1:i+1} 名　${q[0]}　${q[1]} m`,295+i*50,24,i?'#fff':'#ffd21f'));
+      text('按下按鈕繼續',420,18,'#f2c230');
+    }
   }
 }
 
 // ---------- LCD ----------
-const won=()=>opp.out!==null&&s.raceT>=opp.out;
+function result(){
+  const a=s.odo|0,b=opp.out|0;
+  return a>b?'你贏了！':a<b?'你輸了':'平手';
+}
 function lcdLines(){
   const st=s.state;
   if(st==='menu')return['SELECT MODE','>'+['ENDLESS','RACE','GARAGE'][menu]];
@@ -398,7 +411,12 @@ function lcdLines(){
   if(st==='off')return['   POWER OFF',''];
   if(st==='ready')return['SWITCH ON','Hold button 2s'];
   if(st==='crank')return['Starting...',''];
-  if(st==='over'||st==='crash')return[mode==='race'&&st==='over'?(won()?'   YOU WIN':'   YOU LOSE'):'   GAME OVER',`DIST:${s.odo|0}m`];
+  if(st==='over'&&mode==='race'){
+    if(opp.out===null)return['WAIT OPPONENT',`DIST:${s.odo|0}m`];
+    const a=s.odo|0,b=opp.out|0;
+    return[a>b?'YOU WIN':a<b?'YOU LOSE':'DRAW',`ME:${a} OP:${b}`];
+  }
+  if(st==='over'||st==='crash')return['   GAME OVER',`DIST:${s.odo|0}m`];
   const n=Math.ceil(s.fuel*8),blink=n<=2&&(s.t*3|0)%2;
   const bar=(blink?'':'#'.repeat(n)).padEnd(8);
   return[`${s.odo|0}m ${mode==='race'?'HP:'+s.hp:'COIN:'+coins}`,`F:${bar} ${Math.max(0,s.station-s.pos)|0}m`];
