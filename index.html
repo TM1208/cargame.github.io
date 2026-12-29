@@ -41,7 +41,7 @@ const $=id=>document.getElementById(id);
 const LANES=[90,210,330],CAR_Y=520,PX=6,RANGE=1000,IDLE=90;
 let input={x:0,y:0,sw:false,btn:false},keys={},writer=null;
 let coins=0,sel=0,prevX=0,note='';
-const up=[0,0,0],NAMES=['引擎（極速）','輪胎（轉向）','油箱（續航）'],cost=i=>(up[i]+1)*10;
+const up=[0,0,0],NAMES=['引擎（極速）','輪胎（轉向）','油箱（續航）'],cost=i=>10*2**up[i],lv=i=>mode==='race'?0:up[i];
 let s,prevSw=false,prevBtn=false,prevY=0;
 
 function reset(state){
@@ -54,7 +54,7 @@ const join=new URLSearchParams(location.search).get('join');
 const send=m=>{if(conn&&conn.open)conn.send(m);};
 function items(){
   return s.state==='menu'?['無盡模式','競速模式（手機連線）','改車車庫']
-    :[...NAMES.map((n,i)=>`${n} Lv${up[i]}　${up[i]<3?cost(i)+' 幣':'滿級'}`),`車色：${COLORS[paint][0]}`,'返回主選單'];
+    :[...NAMES.map((n,i)=>`${n} Lv${up[i]}　${up[i]<20?cost(i)+' 幣':'滿級'}`),`車色：${COLORS[paint][0]}`,'返回主選單'];
 }
 function choose(){
   if(s.state==='menu'){
@@ -62,7 +62,7 @@ function choose(){
     else if(menu===1){mode='race';reset('lobby');host();}
     else{reset('garage');sel=0;note='';}
   }else if(sel<3){
-    if(up[sel]>=3)note='已經滿級';
+    if(up[sel]>=20)note='已經滿級';
     else if(coins<cost(sel))note='金幣不足';
     else{coins-=cost(sel);up[sel]++;note='升級成功';tone(400,1400,.4,0,'square',.2);}
   }else if(sel===3)paint=(paint+1)%COLORS.length;
@@ -77,15 +77,24 @@ cv.onpointerdown=e=>{
 // ---------- 連線對戰（PeerJS）----------
 // 透過公用 MQTT 中繼伺服器傳資料，手機和電腦可在不同網路
 function link(id,isHost){
-  const c=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
   const mine=`r4race/${id}/${isHost?'pc':'phone'}`,other=`r4race/${id}/${isHost?'phone':'pc'}`;
+  // will：本端網頁突然關閉時，伺服器代為通知對方
+  const c=mqtt.connect('wss://broker.emqx.io:8084/mqtt',{keepalive:10,will:{topic:other,payload:'{"t":"bye"}',qos:1}});
+  const lost=()=>{
+    conn=null;if(opp.out===null)opp.out=opp.pos;
+    if(isHost)$('status').textContent='對手已離線';
+    else{netMsg='主機已離線';reset('lobby');}
+  };
+  addEventListener('pagehide',()=>c.publish(other,'{"t":"bye"}',{qos:1}));
   let seen=0;
   const api={open:true,send:m=>c.publish(other,JSON.stringify(m),{qos:m.t==='s'?0:1})};
   c.on('connect',()=>{netMsg='';c.subscribe(mine);});
   c.on('error',()=>netMsg='連不上中繼伺服器');
   c.on('offline',()=>netMsg='網路中斷，重新連線中');
   c.on('message',(topic,data)=>{
-    const m=JSON.parse(data);seen=Date.now();
+    const m=JSON.parse(data);
+    if(m.t==='bye'){if(conn)lost();return;}
+    seen=Date.now();netMsg='';
     if(!conn){conn=api;$('status').textContent='手機連線成功';}
     if(m.t==='hi')api.send({t:'ok'});
     else if(m.t==='go')startRace();
@@ -96,7 +105,7 @@ function link(id,isHost){
     if(!c.connected)return;
     if(conn){
       api.send({t:'p'});
-      if(Date.now()-seen>10000){conn=null;if(opp.out===null)opp.out=opp.pos;$('status').textContent='對手已離線';}
+      if(Date.now()-seen>10000)lost();
     }else if(!isHost)api.send({t:'hi'});
   },1000);
 }
@@ -227,18 +236,19 @@ function update(dt){
 function drive(dt,x,y){
   if(s.stun>0){s.stun-=dt;return;}   // 競速模式撞擊後停 3 秒
   s.slow=Math.max(0,s.slow-dt);
-  if(y>.1){if(s.v<0){s.v=2;tone(90,320,.45);}else if(prevY<=.1)tone(90,320,.45);s.v=Math.min(35+4*up[0],s.v+(14+2*up[0])*y*dt);}
+  if(mode==='race')x=Math.max(-1,Math.min(1,x*1.6));   // 搖桿輕推就有較大轉向
+  if(y>.1){if(s.v<0){s.v=2;tone(90,320,.45);}else if(prevY<=.1)tone(90,320,.45);s.v=Math.min(mode==='race'?230/3.6:35+lv(0),s.v+(mode==='race'?20:14+.5*lv(0))*y*dt);}
   else if(y<-.1)s.v=Math.max(-6,s.v+(s.v>0?28:6)*y*dt);
   else s.v-=Math.sign(s.v)*Math.min(Math.abs(s.v),3*dt);
   if(s.slow>0)s.v=Math.min(s.v,15);
   if(s.v<-.5){beepT-=dt;if(beepT<=0){tone(900,900,.2,0,'square',.15);beepT=.5;}}
 
-  s.x=Math.max(70,Math.min(350,s.x+(s.skid>0?x*(160+30*up[1])+s.drift*80:x*(260+40*up[1]))*dt));
+  s.x=Math.max(70,Math.min(350,s.x+(s.skid>0?x*(mode==='race'?300:160+8*lv(1))+s.drift*80:x*(mode==='race'?440:260+10*lv(1)))*dt));
   s.pos+=s.v*dt;
   const moved=Math.abs(s.v)*dt;
   s.odo=mode==='race'?Math.max(s.odo,s.pos):s.odo+moved;
-  s.fuel-=moved/(RANGE*(1+.1*up[2]));
-  if(Math.abs(s.v)<1)s.fuel-=dt/(IDLE*(1+.1*up[2]));   // 停在原地怠速耗油   // 油量只隨行駛距離消耗，滿油可跑 1000m
+  s.fuel-=moved/(RANGE*(1+.05*lv(2)));
+  if(Math.abs(s.v)<1)s.fuel-=dt/(IDLE*(1+.05*lv(2)));   // 停在原地怠速耗油   // 油量只隨行駛距離消耗，滿油可跑 1000m
 
   // 障礙物：一次只占一個車道，一定閃得過
   s.skid=Math.max(0,s.skid-dt);
@@ -252,7 +262,7 @@ function drive(dt,x,y){
       const k=Math.random();
       s.objs.push({d,lane,type:k<.45?'cone':k<.7?'rough':'water'});
     }
-    s.nextObs+=35+Math.random()*45;
+    s.nextObs+=mode==='race'?70+Math.random()*60:35+Math.random()*45;   // 競速車速快，障礙拉開
   }
   // 行駛中的車輛：一次一台，它的車道不放固定障礙物
   if(s.pos>s.nextCar&&s.v>15&&!s.objs.some(o=>o.type==='car')){
@@ -267,7 +277,7 @@ function drive(dt,x,y){
     const oy=CAR_Y-(o.d-s.pos)*PX;
     if(Math.abs(oy-CAR_Y)<(o.type==='car'?88:60)&&Math.abs(LANES[o.lane]-s.x)<(o.type==='car'?50:66)){
       if(o.type==='water'){
-        if(!o.hit){o.hit=true;if(mode==='race')s.slow=3;s.skid=.9-.2*up[1];s.drift=s.x>210?-1:1;s.v*=.8;tone(1200,200,.5,0,'triangle',.3);}
+        if(!o.hit){o.hit=true;if(mode==='race')s.slow=3;s.skid=.9-.025*lv(1);s.drift=s.x>210?-1:1;s.v*=.8;tone(1200,200,.5,0,'triangle',.3);}
         continue;
       }
       s.v=0;crashSound();
@@ -364,7 +374,7 @@ function draw(){
   if(s.state==='lobby'){
     box(20,230,380,160,'#000d');
     const ok=conn&&conn.open;
-    text(join?(ok?'已連線，等待電腦端開始':'連線中…'):ok?'手機已連線！按按鈕開始':conn?'手機連線中…':'用手機掃描 QR Code 加入',280,21);
+    text(join?(ok?'已連線，等待電腦端開始':netMsg==='主機已離線'?'比賽已中斷':'連線中…'):ok?'手機已連線！按按鈕開始':conn?'手機連線中…':'用手機掃描 QR Code 加入',280,21);
     text(netMsg,315,15,'#ff5a4d');
     if(!join){
       if(location.protocol==='file:')text('請用 GitHub Pages 網址開啟',340,16,'#ff5a4d');
