@@ -33,7 +33,7 @@ body.guest aside{display:none}body.guest #pad{display:grid}body.guest{gap:8px;pa
 <pre id="lcd"></pre>
 <p>選單：搖桿上下選擇，按鈕確認（或用滑鼠點）<br>駕駛：搖桿；發動：按住按鈕 2 秒</p>
 </aside>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
 const cv=document.getElementById('c'),g=cv.getContext('2d');
@@ -49,7 +49,7 @@ function reset(state){
 }
 reset('menu');
 const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
-let netMsg='',mode='endless',paint=0,menu=0,peer=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
+let netMsg='',mode='endless',paint=0,menu=0,room=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
 const join=new URLSearchParams(location.search).get('join');
 const send=m=>{if(conn&&conn.open)conn.send(m);};
 function items(){
@@ -75,33 +75,43 @@ cv.onpointerdown=e=>{
   if(i>=0&&i<items().length){if(s.state==='menu')menu=i;else sel=i;choose();}
 };
 // ---------- 連線對戰（PeerJS）----------
-function link(c){
-  conn=c;netMsg='';
-  c.on('open',()=>{netMsg='';$('status').textContent='手機連線成功';});
-  c.on('error',()=>{netMsg='連線失敗';});
-  setTimeout(()=>{if(conn===c&&!c.open)netMsg='連不上：請讓手機和電腦用同一個網路';},10000);
-  c.on('data',m=>{
-    if(m.t==='go')startRace();
+// 透過公用 MQTT 中繼伺服器傳資料，手機和電腦可在不同網路
+function link(id,isHost){
+  const c=mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+  const mine=`r4race/${id}/${isHost?'pc':'phone'}`,other=`r4race/${id}/${isHost?'phone':'pc'}`;
+  let seen=0;
+  const api={open:true,send:m=>c.publish(other,JSON.stringify(m),{qos:m.t==='s'?0:1})};
+  c.on('connect',()=>{netMsg='';c.subscribe(mine);});
+  c.on('error',()=>netMsg='連不上中繼伺服器');
+  c.on('offline',()=>netMsg='網路中斷，重新連線中');
+  c.on('message',(topic,data)=>{
+    const m=JSON.parse(data);seen=Date.now();
+    if(!conn){conn=api;$('status').textContent='手機連線成功';}
+    if(m.t==='hi')api.send({t:'ok'});
+    else if(m.t==='go')startRace();
     else if(m.t==='s'){opp.pos=m.pos;opp.hp=m.hp;}
     else if(m.t==='out'){opp.out=m.time;opp.hp=0;}
   });
-  c.on('close',()=>{if(conn!==c)return;conn=null;if(mode==='race'&&s.state==='drive'){opp.out=0;}$('status').textContent='對手已離線';});
+  setInterval(()=>{
+    if(!c.connected)return;
+    if(conn){
+      api.send({t:'p'});
+      if(Date.now()-seen>10000){conn=null;if(s.state==='drive')opp.out=0;$('status').textContent='對手已離線';}
+    }else if(!isHost)api.send({t:'hi'});
+  },1000);
 }
 function host(){
-  if(location.protocol==='file:'){$('status').textContent='手機連線需把網頁放到 https 網址（例如 GitHub Pages）';return;}
-  $('qr').style.display='block';
-  if(peer)return;
-  peer=new Peer();
-  peer.on('open',id=>new QRCode($('qr'),{text:location.origin+location.pathname+'?join='+id,width:200,height:200}));
-  peer.on('connection',c=>{const old=conn;link(c);if(old)old.close();});   // 以最新掃碼的手機為準
-  peer.on('disconnected',()=>peer.reconnect());
-  peer.on('error',e=>{netMsg='連線錯誤：'+e.type;});
+  if(location.protocol==='file:'){$('status').textContent='手機連線需用 GitHub Pages 網址開啟';return;}
+  if(room)return;
+  if(!window.mqtt||!window.QRCode){netMsg='元件載入失敗，請重新整理';return;}
+  room=Math.random().toString(36).slice(2,10);
+  link(room,true);
+  new QRCode($('qr'),{text:location.origin+location.pathname+'?join='+room,width:200,height:200});
 }
 function startRace(){reset('count');opp={pos:0,hp:3,out:null};crank();}
 if(join){
   document.body.classList.add('guest');mode='race';keys.sw=true;reset('lobby');
-  peer=new Peer();peer.on('open',()=>link(peer.connect(join,{reliable:true})));
-  peer.on('error',e=>{netMsg='連線錯誤：'+e.type;});
+  link(join,false);
 }
 for(const b of document.querySelectorAll('#pad button')){
   b.oncontextmenu=e=>e.preventDefault();
