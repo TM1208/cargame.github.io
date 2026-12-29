@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arduino 公路賽車</title>
+<style>
+body{margin:0;background:#17324d;color:#fff;font-family:"Microsoft JhengHei",sans-serif;display:flex;flex-wrap:wrap;gap:20px;justify-content:center;padding:16px}
+canvas{background:#3d4450;border:6px solid #f2c230;border-radius:8px;max-height:92vh;max-width:100%}
+aside{width:290px}
+button{font:inherit;font-size:18px;padding:10px 16px;background:#f2c230;border:0;border-radius:6px;cursor:pointer}
+pre{height:62px;overflow:hidden;font-family:Consolas,monospace;background:#b7d63a;color:#1c2b00;font-size:22px;padding:10px;border-radius:4px;line-height:1.4}
+p{line-height:1.7}
+#pad{display:none;grid-template-columns:repeat(4,1fr);gap:8px;width:100%;max-width:420px;touch-action:none;user-select:none}
+#pad button{font-size:24px;height:110px;padding:0;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#pad small{display:block;font-size:12px}#pad .gas{background:#3ddc6a}#pad .brake{background:#ff6b5d}
+body.guest aside{display:none}body.guest #pad{display:grid}body.guest{gap:8px;padding:8px;flex-direction:column;align-items:center}body.guest canvas{max-height:calc(100vh - 160px);max-height:calc(100dvh - 160px)}
+#qr{background:#fff;padding:10px;width:200px;display:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="420" height="640"></canvas>
+<div id="pad">
+<button data-k="ArrowLeft">◀<small>左轉</small></button><button data-k="ArrowRight">▶<small>右轉</small></button>
+<button data-k="ArrowDown" class="brake">煞車<small>停住後倒車</small></button><button data-k="ArrowUp" class="gas">油門<small>加速</small></button>
+</div>
+<aside>
+<div id="qr"></div>
+<h1>公路賽車</h1>
+<button id="connect">連接 Arduino</button>
+<p id="status">尚未連接（也可用鍵盤試玩）</p>
+<p id="joy"></p>
+<pre id="lcd"></pre>
+<p>選單：搖桿上下選擇，按鈕確認（或用滑鼠點）<br>駕駛：搖桿；發動：按住按鈕 2 秒</p>
+</aside>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+const LANES=[90,210,330],CAR_Y=520,PX=6,RANGE=1000,IDLE=90;
+let input={x:0,y:0,sw:false,btn:false},keys={},writer=null;
+let coins=0,sel=0,prevX=0,note='';
+const up=[0,0,0],NAMES=['引擎（極速）','輪胎（轉向）','油箱（續航）'],cost=i=>(up[i]+1)*10;
+let s,prevSw=false,prevBtn=false,prevY=0;
+
+function reset(state){
+  s={state,x:210,v:0,pos:0,odo:0,fuel:1,objs:[],nextObs:60,station:450,fills:0,hold:0,t:0,msg:'',stLane:1,nextCar:150,skid:0,drift:1,offT:0,hp:3,stun:0,slow:0,raceT:0,coinList:[],nextCoin:30};
+}
+reset('menu');
+const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
+let netMsg='',mode='endless',paint=0,menu=0,peer=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
+const join=new URLSearchParams(location.search).get('join');
+const send=m=>{if(conn&&conn.open)conn.send(m);};
+function items(){
+  return s.state==='menu'?['無盡模式','競速模式（手機連線）','改車車庫']
+    :[...NAMES.map((n,i)=>`${n} Lv${up[i]}　${up[i]<3?cost(i)+' 幣':'滿級'}`),`車色：${COLORS[paint][0]}`,'返回主選單'];
+}
+function choose(){
+  if(s.state==='menu'){
+    if(menu===0){mode='endless';reset('off');}
+    else if(menu===1){mode='race';reset('lobby');host();}
+    else{reset('garage');sel=0;note='';}
+  }else if(sel<3){
+    if(up[sel]>=3)note='已經滿級';
+    else if(coins<cost(sel))note='金幣不足';
+    else{coins-=cost(sel);up[sel]++;note='升級成功';tone(400,1400,.4,0,'square',.2);}
+  }else if(sel===3)paint=(paint+1)%COLORS.length;
+  else reset('menu');
+}
+cv.onpointerdown=e=>{
+  initAudio();
+  if(s.state!=='menu'&&s.state!=='garage')return;
+  const b=cv.getBoundingClientRect(),i=Math.round(((e.clientY-b.top)*640/b.height-180)/60);
+  if(i>=0&&i<items().length){if(s.state==='menu')menu=i;else sel=i;choose();}
+};
+// ---------- 連線對戰（PeerJS）----------
+function link(c){
+  conn=c;netMsg='';
+  c.on('open',()=>{netMsg='';$('status').textContent='手機連線成功';});
+  c.on('error',()=>{netMsg='連線失敗';});
+  setTimeout(()=>{if(conn===c&&!c.open)netMsg='連不上：請讓手機和電腦用同一個網路';},10000);
+  c.on('data',m=>{
+    if(m.t==='go')startRace();
+    else if(m.t==='s'){opp.pos=m.pos;opp.hp=m.hp;}
+    else if(m.t==='out'){opp.out=m.time;opp.hp=0;}
+  });
+  c.on('close',()=>{if(conn!==c)return;conn=null;if(mode==='race'&&s.state==='drive'){opp.out=0;}$('status').textContent='對手已離線';});
+}
+function host(){
+  if(location.protocol==='file:'){$('status').textContent='手機連線需把網頁放到 https 網址（例如 GitHub Pages）';return;}
+  $('qr').style.display='block';
+  if(peer)return;
+  peer=new Peer();
+  peer.on('open',id=>new QRCode($('qr'),{text:location.origin+location.pathname+'?join='+id,width:200,height:200}));
+  peer.on('connection',c=>{const old=conn;link(c);if(old)old.close();});   // 以最新掃碼的手機為準
+  peer.on('disconnected',()=>peer.reconnect());
+  peer.on('error',e=>{netMsg='連線錯誤：'+e.type;});
+}
+function startRace(){reset('count');opp={pos:0,hp:3,out:null};crank();}
+if(join){
+  document.body.classList.add('guest');mode='race';keys.sw=true;reset('lobby');
+  peer=new Peer();peer.on('open',()=>link(peer.connect(join,{reliable:true})));
+  peer.on('error',e=>{netMsg='連線錯誤：'+e.type;});
+}
+for(const b of document.querySelectorAll('#pad button')){
+  b.oncontextmenu=e=>e.preventDefault();
+  b.onpointerdown=e=>{e.preventDefault();initAudio();keys[b.dataset.k]=true;};
+  b.onpointerup=b.onpointercancel=b.onpointerleave=()=>keys[b.dataset.k]=false;
+}
+
+// ---------- 音效（Web Audio 合成）----------
+let ac,engine,engineGain,beepT=0;
+function initAudio(){
+  if(ac){ac.resume();return;}
+  ac=new AudioContext();
+  engine=ac.createOscillator();engine.type='sawtooth';
+  engineGain=ac.createGain();engineGain.gain.value=0;
+  const f=ac.createBiquadFilter();f.type='lowpass';f.frequency.value=500;
+  engine.connect(f).connect(engineGain).connect(ac.destination);engine.start();
+}
+function tone(f1,f2,dur,delay=0,type='sawtooth',vol=.25){
+  if(!ac)return;
+  const t=ac.currentTime+delay,o=ac.createOscillator(),a=ac.createGain();
+  o.type=type;o.frequency.setValueAtTime(f1,t);o.frequency.exponentialRampToValueAtTime(f2,t+dur);
+  a.gain.setValueAtTime(vol,t);a.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.connect(a).connect(ac.destination);o.start(t);o.stop(t+dur);
+}
+function crank(){for(let i=0;i<10;i++)tone(90,50,.15,i*.2,'square',.2);}
+function startOK(){tone(60,220,.5);tone(220,80,.8,.5);}
+function startFail(){[0,.18,.42].forEach(d=>tone(110,30,.16,d,'square'));tone(70,25,.7,.7);}
+function crashSound(){
+  if(!ac)return;
+  const b=ac.createBuffer(1,ac.sampleRate,ac.sampleRate),d=b.getChannelData(0);
+  for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3);
+  const n=ac.createBufferSource();n.buffer=b;n.connect(ac.destination);n.start();
+  tone(150,30,.8,0,'square',.5);
+}
+
+// ---------- Arduino（Web Serial）----------
+$('connect').onclick=async()=>{
+  initAudio();$('connect').blur();
+  if(!navigator.serial){$('status').textContent='請改用電腦版 Chrome 或 Edge';return;}
+  try{
+    const port=await navigator.serial.requestPort();
+    await port.open({baudRate:115200});
+    writer=port.writable.getWriter();
+    $('status').textContent='Arduino 已連接';lcdPrev='';
+    const reader=port.readable.pipeThrough(new TextDecoderStream()).getReader();
+    let buf='';
+    while(true){
+      const {value,done}=await reader.read();
+      if(done)break;
+      buf+=value;
+      const lines=buf.split('\n');buf=lines.pop();
+      for(const l of lines){
+        const p=l.trim().split(',');
+        if(p[0]==='D'&&p.length===5)
+          input={x:p[1]/100,y:p[2]/100,sw:p[3]==='1',btn:p[4]==='1'};
+      }
+    }
+  }catch(e){writer=null;$('status').textContent='連接中斷：請關閉序列埠監控視窗、重新插拔後再連接';}
+};
+onkeydown=e=>{
+  if(e.code.startsWith('Arrow')||e.code==='Space')e.preventDefault();
+  initAudio();
+  if(e.code==='KeyK'&&!e.repeat)keys.sw=!keys.sw;
+  keys[e.code]=true;
+};
+onkeyup=e=>keys[e.code]=false;
+onblur=()=>{keys={sw:keys.sw};};
+
+// ---------- 遊戲邏輯 ----------
+function update(dt){
+  const x=input.x||(!!keys.ArrowRight-!!keys.ArrowLeft);
+  const y=input.y||(!!keys.ArrowUp-!!keys.ArrowDown);
+  const sw=input.sw||!!keys.sw,btn=input.btn||!!keys.Space;
+  s.t+=dt;
+
+  s.offT=sw?0:s.offT+dt;
+  const press=btn&&!prevBtn,step=y<-.5&&prevY>=-.5?1:y>.5&&prevY<=.5?-1:0;
+  if(s.state==='menu'||s.state==='garage'){
+    const n=items().length;
+    if(step){if(s.state==='menu')menu=(menu+step+n)%n;else{sel=(sel+step+n)%n;note='';}}
+    if(press)choose();
+  }else if(s.state==='lobby'){
+    if(!join){if(press&&conn&&conn.open){send({t:'go'});startRace();}else if(x<-.5)reset('menu');}
+  }else if(s.state==='count'){s.hold+=dt;if(s.hold>=3){s.state='drive';startOK();}}
+  else if(s.state==='over'){
+    if(press){if(mode==='race'&&conn&&conn.open)reset('lobby');else if(!join){$('qr').style.display='none';reset('menu');}}
+  }else if(!sw&&s.offT>.2&&mode==='endless')reset('off');
+  else if(s.state==='off'){if(sw)reset('ready');}
+  else if(s.state==='ready'){if(press){s.state='crank';s.hold=0;crank();}}
+  else if(s.state==='crank'){
+    s.hold+=dt;
+    if(!btn||s.hold>=2){
+      if(btn&&Math.random()<.85){s.state='drive';startOK();}
+      else{s.msg=btn?'引擎熄火了，再試一次':'發動失敗：請按住 2 秒';s.state='ready';startFail();}
+    }
+  }else if(s.state==='drive'){
+    s.raceT+=dt;drive(dt,x,y);
+    if(mode==='race'&&opp.out!==null&&s.state==='drive'){s.state='over';s.v=0;}
+  }else if(s.state==='crash'){s.hold+=dt;if(s.hold>1.6)s.state='over';}
+  if(mode==='race'){
+    sendT+=dt;
+    if(s.state==='drive'&&sendT>.2){sendT=0;send({t:'s',pos:s.pos,hp:s.hp});}
+    if(s.state==='over'&&!s.sent){s.sent=true;send({t:'out',time:s.raceT});}
+  }
+  prevSw=sw;prevBtn=btn;prevY=y;prevX=x;
+  $('joy').textContent=`搖桿 左右 ${Math.round(x*100)}　前後 ${Math.round(y*100)}`;
+  if(ac){
+    const on=s.state==='drive';
+    engineGain.gain.setTargetAtTime(on?.12:0,ac.currentTime,.05);
+    engine.frequency.setTargetAtTime(45+Math.abs(s.v)*4+(on&&y>0?y*40:0),ac.currentTime,.1);
+  }
+}
+function drive(dt,x,y){
+  if(s.stun>0){s.stun-=dt;return;}   // 競速模式撞擊後停 3 秒
+  s.slow=Math.max(0,s.slow-dt);
+  if(y>.1){if(s.v<0){s.v=2;tone(90,320,.45);}else if(prevY<=.1)tone(90,320,.45);s.v=Math.min(35+4*up[0],s.v+(14+2*up[0])*y*dt);}
+  else if(y<-.1)s.v=Math.max(-6,s.v+(s.v>0?28:6)*y*dt);
+  else s.v-=Math.sign(s.v)*Math.min(Math.abs(s.v),3*dt);
+  if(s.slow>0)s.v=Math.min(s.v,15);
+  if(s.v<-.5){beepT-=dt;if(beepT<=0){tone(900,900,.2,0,'square',.15);beepT=.5;}}
+
+  s.x=Math.max(70,Math.min(350,s.x+(s.skid>0?x*(160+30*up[1])+s.drift*80:x*(260+40*up[1]))*dt));
+  s.pos+=s.v*dt;
+  const moved=Math.abs(s.v)*dt;
+  s.odo+=moved;
+  s.fuel-=moved/(RANGE*(1+.1*up[2]));
+  if(Math.abs(s.v)<1)s.fuel-=dt/(IDLE*(1+.1*up[2]));   // 停在原地怠速耗油   // 油量只隨行駛距離消耗，滿油可跑 1000m
+
+  // 障礙物：一次只占一個車道，一定閃得過
+  s.skid=Math.max(0,s.skid-dt);
+  if(s.pos+110>s.nextObs){
+    const d=s.nextObs;
+    if(Math.abs(d-s.station)>35)
+    {
+      const car=s.objs.find(o=>o.type==='car');
+      let lane=Math.random()*3|0;
+      if(car&&lane===car.lane)lane=(lane+1)%3;
+      const k=Math.random();
+      s.objs.push({d,lane,type:k<.45?'cone':k<.7?'rough':'water'});
+    }
+    s.nextObs+=35+Math.random()*45;
+  }
+  // 行駛中的車輛：一次一台，它的車道不放固定障礙物
+  if(s.pos>s.nextCar&&s.v>15&&!s.objs.some(o=>o.type==='car')){
+    let lane=Math.random()*3|0;
+    if(lane===s.stLane)lane=(lane+1)%3;
+    s.objs=s.objs.filter(o=>!(o.lane===lane&&o.d>s.pos+90));
+    s.objs.push({d:s.pos+95,lane,type:'car',v:8+Math.random()*6});
+    s.nextCar=s.pos+150+Math.random()*150;
+  }
+  for(const o of s.objs){
+    if(o.type==='car')o.d+=o.v*dt;
+    const oy=CAR_Y-(o.d-s.pos)*PX;
+    if(Math.abs(oy-CAR_Y)<(o.type==='car'?88:60)&&Math.abs(LANES[o.lane]-s.x)<(o.type==='car'?50:66)){
+      if(o.type==='water'){
+        if(!o.hit){o.hit=true;if(mode==='race')s.slow=3;s.skid=.9-.2*up[1];s.drift=s.x>210?-1:1;s.v*=.8;tone(1200,200,.5,0,'triangle',.3);}
+        continue;
+      }
+      s.v=0;crashSound();
+      if(mode==='race'&&--s.hp>0){s.stun=3;s.objs=s.objs.filter(q=>q!==o);return;}
+      s.state='crash';s.flip=true;s.hold=0;return;
+    }
+  }
+  s.objs=s.objs.filter(o=>o.d>s.pos-30&&(o.type!=='car'||o.d<s.pos+130));
+
+  // 金幣
+  if(s.pos+110>s.nextCoin){
+    s.coinList.push({d:s.nextCoin,lane:Math.random()*3|0});
+    s.nextCoin+=20+Math.random()*25;
+  }
+  s.coinList=s.coinList.filter(c=>{
+    if(c.d<s.pos-30||s.objs.some(o=>o.type!=='car'&&o.lane===c.lane&&Math.abs(o.d-c.d)<12))return false;
+    if(Math.abs((c.d-s.pos)*PX)<55&&Math.abs(LANES[c.lane]-s.x)<50){coins++;tone(900,1800,.12,0,'sine',.2);return false;}
+    return true;
+  });
+  // 加油點：間距 450m 起，每次 +75m，上限 900m（小於滿油 1000m）
+  const sy=CAR_Y-(s.station-s.pos)*PX;
+  if(Math.abs(sy-CAR_Y)<60&&Math.abs(LANES[s.stLane]-s.x)<80){
+    s.fuel=1;s.fills++;
+    s.station=s.pos+Math.min(850,450+75*s.fills);
+    s.stLane=Math.random()*3|0;
+    tone(500,1200,.3,0,'sine');
+  }else if(s.station<s.pos-20){       // 錯過了：125m 後再給一次
+    s.station=s.pos+125;s.stLane=Math.random()*3|0;
+    s.objs=s.objs.filter(o=>o.type==='car'||Math.abs(o.d-s.station)>35);
+  }
+  if(s.fuel<=0){s.fuel=0;s.state='over';s.msg='油用完了';startFail();}
+}
+
+// ---------- 畫面 ----------
+function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h);}
+function text(t,y,size=24,c='#fff'){
+  g.fillStyle=c;g.font=`bold ${size}px "Microsoft JhengHei",sans-serif`;g.textAlign='center';g.fillText(t,210,y);
+}
+function car(){
+  g.save();g.translate(s.x,CAR_Y);
+  const crashed=s.state==='crash'||(s.state==='over'&&s.flip);
+  if(crashed){
+    const k=s.state==='over'?1:s.hold/1.6;
+    g.translate(60*k,-100*Math.sin(k*Math.PI));g.rotate(k*Math.PI*3);
+  }
+  [-32,20].forEach(wx=>{box(wx,-40,12,24,'#111');box(wx,18,12,24,'#111');});
+  box(-24,-48,48,96,COLORS[paint][1]);box(-18,-20,36,22,'#9fd8ff');box(-18,20,36,12,'#9fd8ff');
+  box(-6,-48,12,26,'#fff');
+  g.restore();
+  if(s.state==='crash'){g.font='70px sans-serif';g.textAlign='center';g.fillText('💥',s.x,CAR_Y);}
+}
+function draw(){
+  box(0,0,420,640,'#4a8c3a');box(30,0,360,640,'#3d4450');
+  const off=((s.pos*PX)%80+80)%80;
+  for(let y=off-80;y<640;y+=80){box(147,Math.round(y),6,40,'#fff');box(267,Math.round(y),6,40,'#fff');}
+  for(const o of s.objs){
+    const x=LANES[o.lane],y=Math.round(CAR_Y-(o.d-s.pos)*PX);
+    if(o.type==='water'){
+      g.fillStyle='#3aa7e8';g.beginPath();g.ellipse(x,y,50,34,0,0,7);g.fill();
+      g.fillStyle='#bfe8ff';g.beginPath();g.ellipse(x-14,y-10,18,6,0,0,7);g.fill();
+    }else if(o.type==='car'){
+      [-30,18].forEach(w=>{box(x+w,y-38,12,22,'#111');box(x+w,y+18,12,22,'#111');});
+      box(x-23,y-46,46,92,'#7b4fd6');box(x-17,y-16,34,20,'#cfeaff');box(x-19,y+38,10,6,'#f33');box(x+9,y+38,10,6,'#f33');
+    }else if(o.type==='rough'){
+      box(x-50,y-35,100,70,'#8a6038');
+      for(let i=0;i<12;i++)box(x-42+(i%4)*24,y-27+(i/4|0)*22,12,9,'#5b3c20');
+    }else{
+      box(x-40,y-22,80,44,'#ff8a00');box(x-40,y-6,80,12,'#fff');
+    }
+  }
+  for(const c of s.coinList){
+    const x=LANES[c.lane],y=Math.round(CAR_Y-(c.d-s.pos)*PX);
+    g.fillStyle='#ffd21f';g.beginPath();g.arc(x,y,16,0,7);g.fill();
+    g.fillStyle='#8a5a00';g.font='bold 20px sans-serif';g.textAlign='center';g.fillText('$',x,y+7);
+  }
+  if(s.state==='drive'){
+    const x=LANES[s.stLane],y=Math.round(CAR_Y-(s.station-s.pos)*PX);
+    box(x-45,y-30,90,60,'#18b85a');g.font='36px sans-serif';g.textAlign='center';g.fillText('⛽',x,y+13);
+  }
+  car();
+  box(0,0,420,44,'#000a');
+  g.fillStyle='#fff';g.font='bold 18px Consolas,monospace';g.textAlign='left';
+  g.fillText(`${s.odo|0} m`,16,29);
+  g.fillText(`${Math.abs(s.v*3.6)|0} km/h${s.v<-.5?' R':''}`,140,29);
+  g.fillText('油',272,29);box(298,15,106,16,'#555');box(298,15,Math.round(106*s.fuel),16,s.fuel>.25?'#3ddc6a':'#ff5a4d');
+  g.textAlign='left';g.fillStyle='#ffd21f';g.font='bold 18px sans-serif';g.fillText(`金幣 ${coins}`,40,70);
+  if(s.state==='menu'||s.state==='garage'){
+    box(20,60,380,500,'#000d');
+    text(s.state==='menu'?'公路賽車':`改車車庫　金幣 ${coins}`,120,30,'#ffd21f');
+    const k=s.state==='menu'?menu:sel;
+    items().forEach((n,i)=>{box(40,155+i*60,340,48,i===k?'#f2c230':'#345');text(n,186+i*60,19,i===k?'#000':'#fff');});
+    text(s.state==='menu'?'無盡：撞到才結束　競速：3 格血':note,530,15);
+  }
+  if(s.state==='lobby'){
+    box(20,230,380,160,'#000d');
+    const ok=conn&&conn.open;
+    text(join?(ok?'已連線，等待電腦端開始':'連線中…'):ok?'手機已連線！按按鈕開始':conn?'手機連線中…':'用手機掃描 QR Code 加入',280,21);
+    text(netMsg,315,15,'#ff5a4d');
+    if(!join){
+      if(location.protocol==='file:')text('請用 GitHub Pages 網址開啟',340,16,'#ff5a4d');
+      text('搖桿往左推：返回選單',370,16);
+    }
+  }
+  if(s.state==='count')text(`${Math.ceil(3-s.hold)}`,300,90,'#f2c230');
+  if(s.state==='off')text('請打開電門',300,34);
+  if(s.state==='ready'){text('按住按鈕 2 秒發動',300,30);text(s.msg,345,20,'#f2c230');}
+  if(s.state==='crank'){text('發動中…',300,30);box(110,320,200*Math.min(1,s.hold/2),14,'#f2c230');}
+  if(mode==='race'&&s.state==='drive'){
+    text(`血量 ${'♥'.repeat(s.hp)}`,70,20,'#ff5a4d');
+    text(`對手 ${'♥'.repeat(opp.hp)}　${opp.pos|0} m`,95,18);
+    if(s.stun>0)text(`修車中 ${Math.ceil(s.stun)}`,300,34,'#f2c230');
+  }
+  if(s.state==='over'){
+    box(30,200,360,220,'#000c');
+    text(mode==='race'?(won()?'你贏了！':'你輸了'):'遊戲結束',260,36,'#ff5a4d');text('Game Over',305,36,'#ff5a4d');
+    text(`行駛距離 ${s.odo|0} m`,355);text('按下按鈕繼續',405,18,'#f2c230');
+  }
+}
+
+// ---------- LCD ----------
+const won=()=>opp.out!==null&&s.raceT>=opp.out;
+function lcdLines(){
+  const st=s.state;
+  if(st==='menu')return['SELECT MODE','>'+['ENDLESS','RACE','GARAGE'][menu]];
+  if(st==='garage')return['GARAGE COIN:'+coins,'>'+['ENGINE','TIRE','TANK','COLOR','BACK'][sel]];
+  if(st==='lobby')return['RACE MODE',conn&&conn.open?'Press to start':'Wait phone'];
+  if(st==='count')return['READY...',''];
+  if(st==='off')return['   POWER OFF',''];
+  if(st==='ready')return['SWITCH ON','Hold button 2s'];
+  if(st==='crank')return['Starting...',''];
+  if(st==='over'||st==='crash')return[mode==='race'&&st==='over'?(won()?'   YOU WIN':'   YOU LOSE'):'   GAME OVER',`DIST:${s.odo|0}m`];
+  const n=Math.ceil(s.fuel*8),blink=n<=2&&(s.t*3|0)%2;
+  const bar=(blink?'':'#'.repeat(n)).padEnd(8);
+  return[`${s.odo|0}m ${mode==='race'?'HP:'+s.hp:'COIN:'+coins}`,`F:${bar} ${Math.max(0,s.station-s.pos)|0}m`];
+}
+let lcdT=0,lcdPrev='',last=performance.now();
+function loop(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  update(dt);draw();
+  $('qr').style.display=s.state==='lobby'&&!join?'block':'none';
+  lcdT+=dt;
+  if(lcdT>.15){
+    lcdT=0;
+    const [a,b]=lcdLines().map(l=>l.slice(0,16).padEnd(16));
+    if(a+b===lcdPrev){requestAnimationFrame(loop);return;}
+    lcdPrev=a+b;
+    $('lcd').textContent=(a+'\n'+b).replaceAll('#','█');
+    if(writer)writer.write(new TextEncoder().encode(`L|${a}|${b}\n`)).catch(()=>{});
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
