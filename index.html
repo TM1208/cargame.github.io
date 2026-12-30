@@ -15,11 +15,21 @@ p{line-height:1.7}
 #pad button{font-size:24px;height:110px;padding:0;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #pad small{display:block;font-size:12px}#pad .gas{background:#3ddc6a}#pad .brake{background:#ff6b5d}
 body.guest aside{display:none}body.guest #pad{display:grid}body.guest{gap:8px;padding:8px;flex-direction:column;align-items:center}body.guest canvas{max-height:calc(100vh - 160px);max-height:calc(100dvh - 160px)}
-#qr{background:#fff;padding:10px;width:200px;display:none}
+#qr,#qr2{background:#fff;padding:10px;width:200px;display:none}
+#screens{display:flex;gap:12px;justify-content:center;align-items:flex-start;max-width:100%}
+#screens canvas{min-width:0}
+#c2{display:none;border-color:#3ddc6a}
+body.duel #screens{flex:1 1 640px}body.duel #screens canvas{flex:0 1 420px;width:0}
+a{color:#f2c230}
+#p2panel{display:none}
+.bgm{display:block;margin:8px 0;font-size:14px}
+body.setup{display:block;max-width:760px;margin:auto}
+body.setup svg{width:100%;height:auto;background:#fff;border-radius:8px}
+body.setup textarea{width:100%;height:320px;font:13px monospace}
 </style>
 </head>
 <body>
-<canvas id="c" width="420" height="640"></canvas>
+<div id="screens"><canvas id="c" width="420" height="640"></canvas><canvas id="c2" width="420" height="640"></canvas></div>
 <div id="pad">
 <button data-k="ArrowLeft">◀<small>左轉</small></button><button data-k="ArrowRight">▶<small>右轉</small></button>
 <button data-k="ArrowDown" class="brake">煞車<small>停住後倒車</small></button><button data-k="ArrowUp" class="gas">油門<small>加速</small></button>
@@ -30,22 +40,148 @@ body.guest aside{display:none}body.guest #pad{display:grid}body.guest{gap:8px;pa
 <button id="connect">連接 Arduino</button>
 <p id="status">尚未連接（也可用鍵盤試玩）</p>
 <p id="joy"></p>
+<button id="p2btn">Arduino 玩家二：接線圖與程式</button>
+<div id="p2panel"><p>掃碼取得接線圖和程式，或<a id="p2link" target="_blank">在這台電腦開啟</a></p><div id="qr2"></div></div>
+<label class="bgm">無盡模式音樂（愛情的恰恰）<input type="file" accept="audio/*" data-bgm="endless"></label>
+<label class="bgm">競速模式音樂（愛情的騙子我問你）<input type="file" accept="audio/*" data-bgm="race"></label>
 <pre id="lcd"></pre>
-<p>選單：搖桿上下選擇，按鈕確認（或用滑鼠點）<br>駕駛：搖桿；發動：按住按鈕 2 秒</p>
+<p>選單：搖桿上下選擇，按鈕確認（或用滑鼠點）<br>無盡：自動加速，只需左右閃避<br>競速：搖桿控制油門、煞車與轉向</p>
 </aside>
+<script type="text/plain" id="p2code">
+// 玩家二：Arduino UNO R4 WiFi（用內建 WiFi 加入大螢幕的競速模式）
+// 函式庫：ArduinoMqttClient（Arduino）、LiquidCrystal I2C（Frank de Brabander）
+#include <WiFiS3.h>
+#include <ArduinoMqttClient.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+const char WIFI_SSID[] = "你的WiFi名稱";
+const char WIFI_PASS[] = "你的WiFi密碼";
+#define ROOM "__ROOM__"   // 大螢幕的房號，請勿修改
+
+const char TOPIC_OUT[] = "r4race/" ROOM "/p2";
+const char TOPIC_IN[]  = "r4race/" ROOM "/p2in";
+
+WiFiClient net;
+MqttClient mqtt(net);
+LiquidCrystal_I2C *lcd;
+
+const int PIN_X = A0, PIN_Y = A1;
+const int PIN_BUTTON = 3;
+const int TRAFFIC_PINS[3] = {4, 5, 6};   // 紅、黃、綠
+const bool FLIP_X = false;               // 左右相反就改 true
+const bool FLIP_Y = true;                // 前後相反就改 false
+
+int centerX, centerY;
+unsigned long lastSend = 0;
+
+int readAxis(int pin, int center, bool flip) {
+  int v = analogRead(pin) - center;
+  if (abs(v) < 60) return 0;
+  v = constrain(v * 100L / 480, -100, 100);
+  return flip ? -v : v;
+}
+
+void showLine(int row, const char *s) {
+  lcd->setCursor(0, row);
+  for (int i = 0; i < 16; i++) {
+    char c = *s ? *s++ : ' ';
+    lcd->write(c == '#' ? (uint8_t)255 : (uint8_t)c);
+  }
+}
+
+void connectAll() {
+  while (WiFi.status() != WL_CONNECTED) {
+    showLine(0, "WiFi connecting");
+    showLine(1, "");
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    delay(3000);
+  }
+  showLine(0, "Server connect");
+  mqtt.setId("r4p2-" ROOM);
+  mqtt.beginWill(TOPIC_OUT, false, 0);
+  mqtt.print("bye");
+  mqtt.endWill();
+  while (!mqtt.connect("broker.emqx.io", 1883)) {
+    showLine(1, "Retry...");
+    delay(2000);
+    if (WiFi.status() != WL_CONNECTED) return;
+  }
+  mqtt.subscribe(TOPIC_IN);
+  showLine(0, "JOINED  P2");
+  showLine(1, "Open race mode");
+}
+
+void setup() {
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+  for (int i = 0; i < 3; i++) {
+    pinMode(TRAFFIC_PINS[i], OUTPUT);
+    digitalWrite(TRAFFIC_PINS[i], HIGH);
+    delay(300);
+    digitalWrite(TRAFFIC_PINS[i], LOW);
+  }
+  Wire.begin();
+  Wire.beginTransmission(0x3F);
+  uint8_t addr = (Wire.endTransmission() == 0) ? 0x3F : 0x27;
+  lcd = new LiquidCrystal_I2C(addr, 16, 2);
+  lcd->init();
+  lcd->backlight();
+  centerX = analogRead(PIN_X);   // 開機時請勿碰搖桿
+  centerY = analogRead(PIN_Y);
+}
+
+void loop() {
+  if (!mqtt.connected()) connectAll();
+  mqtt.poll();
+
+  while (mqtt.parseMessage()) {
+    char line[48];
+    int len = 0;
+    while (mqtt.available()) {
+      char c = mqtt.read();
+      if (len < (int)sizeof(line) - 1) line[len++] = c;
+    }
+    line[len] = '\0';
+    if (strncmp(line, "E|", 2) == 0) {
+      int m = atoi(line + 2);
+      for (int i = 0; i < 3; i++) digitalWrite(TRAFFIC_PINS[i], (m >> i) & 1);
+    } else if (strncmp(line, "L|", 2) == 0) {
+      char *second = strchr(line + 2, '|');
+      if (second) {
+        *second = '\0';
+        showLine(0, line + 2);
+        showLine(1, second + 1);
+      }
+    }
+  }
+
+  // 傳送：D,左右,油門,按鈕
+  if (millis() - lastSend >= 60) {
+    lastSend = millis();
+    char msg[24];
+    snprintf(msg, sizeof(msg), "D,%d,%d,%d",
+             readAxis(PIN_X, centerX, FLIP_X), readAxis(PIN_Y, centerY, FLIP_Y),
+             digitalRead(PIN_BUTTON) == LOW);
+    mqtt.beginMessage(TOPIC_OUT);
+    mqtt.print(msg);
+    mqtt.endMessage();
+  }
+}
+</script>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
-const cv=document.getElementById('c'),g=cv.getContext('2d');
+const cv=document.getElementById('c'),gMain=cv.getContext('2d');
+let g=gMain;
 const $=id=>document.getElementById(id);
 const LANES=[90,210,330],CAR_Y=520,PX=6,RANGE=1000,IDLE=90;
 let input={x:0,y:0,sw:false,btn:false},keys={},writer=null;
 let coins=0,sel=0,prevX=0,note='';
-const up=[0,0,0],NAMES=['引擎（極速）','輪胎（轉向）','油箱（續航）'],cost=i=>10*2**up[i],lv=i=>mode==='race'?0:up[i];
+const up=[0,0,0],NAMES=['引擎（加速回復）','輪胎（轉向）','油箱（續航）'],cost=i=>10*2**up[i],lv=i=>mode==='race'?0:up[i];
 let s,prevSw=false,prevBtn=false,prevY=0;
 
 function reset(state){
-  s={state,x:210,v:0,pos:0,odo:0,fuel:1,objs:[],nextObs:60,station:450,fills:0,hold:0,t:0,msg:'',stLane:1,nextCar:150,skid:0,drift:1,offT:0,hp:3,stun:0,slow:0,raceT:0,coinList:[],nextCoin:30};
+  s={state,x:210,v:0,pos:0,odo:0,fuel:1,objs:[],nextObs:60,station:450,fills:0,hold:0,t:0,scroll:0,stLane:1,nextCar:150,skid:0,drift:1,offT:0,hp:3,stun:0,slow:0,raceT:0,coinList:[],nextCoin:30};
 }
 reset('menu');
 const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
@@ -53,12 +189,12 @@ let netMsg='',mode='endless',paint=0,menu=0,room=null,conn=null,opp={pos:0,hp:3,
 const join=new URLSearchParams(location.search).get('join');
 const send=m=>{if(conn&&conn.open)conn.send(m);};
 function items(){
-  return s.state==='menu'?['無盡模式','競速模式（手機連線）','改車車庫']
+  return s.state==='menu'?['無盡模式','競速模式（雙人對戰）','改車車庫']
     :[...NAMES.map((n,i)=>`${n} Lv${up[i]}　${up[i]<20?cost(i)+' 幣':'滿級'}`),`車色：${COLORS[paint][0]}`,'返回主選單'];
 }
 function choose(){
   if(s.state==='menu'){
-    if(menu===0){mode='endless';reset('off');}
+    if(menu===0){mode='endless';reset('drive');startOK();}
     else if(menu===1){mode='race';reset('lobby');host();}
     else{reset('garage');sel=0;note='';}
   }else if(sel<3){
@@ -80,6 +216,7 @@ function link(id,isHost){
   const mine=`r4race/${id}/${isHost?'pc':'phone'}`,other=`r4race/${id}/${isHost?'phone':'pc'}`;
   // will：本端網頁突然關閉時，伺服器代為通知對方
   const c=mqtt.connect('wss://broker.emqx.io:8084/mqtt',{keepalive:10,will:{topic:other,payload:'{"t":"bye"}',qos:1}});
+  if(isHost)hostArduino(c,id);
   const lost=()=>{
     conn=null;if(opp.out===null)opp.out=opp.pos;
     if(isHost)$('status').textContent='對手已離線';
@@ -92,6 +229,7 @@ function link(id,isHost){
   c.on('error',()=>netMsg='連不上中繼伺服器');
   c.on('offline',()=>netMsg='網路中斷，重新連線中');
   c.on('message',(topic,data)=>{
+    if(topic!==mine||(isHost&&p2.on))return;   // 玩家二已被 Arduino 佔用
     const m=JSON.parse(data);
     if(m.t==='bye'){if(conn)lost();return;}
     seen=Date.now();netMsg='';
@@ -109,15 +247,67 @@ function link(id,isHost){
     }else if(!isHost)api.send({t:'hi'});
   },1000);
 }
+const myRoom=(()=>{
+  let r;try{r=localStorage.getItem('r4room');}catch(e){}
+  if(!/^[a-z0-9]{8}$/.test(r||'')){
+    r=Math.random().toString(36).slice(2,10).padEnd(8,'0');
+    try{localStorage.setItem('r4room',r);}catch(e){}
+  }
+  return r;
+})();
+const setupURL=()=>location.href.split(/[?#]/)[0]+'?arduino='+myRoom;
 function host(){
-  if(location.protocol==='file:'){$('status').textContent='手機連線需用 GitHub Pages 網址開啟';return;}
   if(room)return;
-  if(!window.mqtt||!window.QRCode){netMsg='元件載入失敗，請重新整理';return;}
-  room=Math.random().toString(36).slice(2,10);
-  link(room,true);
-  new QRCode($('qr'),{text:location.origin+location.pathname+'?join='+room,width:200,height:200});
+  if(!window.mqtt){netMsg='元件載入失敗，請重新整理';return;}
+  room=myRoom;link(room,true);
+  if(location.protocol!=='file:'&&window.QRCode)
+    new QRCode($('qr'),{text:location.origin+location.pathname+'?join='+room,width:200,height:200});
 }
-function startRace(){reset('count');opp={pos:0,hp:3,out:null,seen:Date.now()};crank();}
+// ---------- Arduino 玩家二（WiFi → MQTT）----------
+const g2=$('c2').getContext('2d');
+const p2={on:false,s:null,x:0,y:0,btn:false,prevBtn:false,prevY:0,seen:0,coins:0,pub:null,lcd:'',led:-1,lcdAt:0};
+const duel=()=>mode==='race'&&!join&&p2.on&&s.state!=='menu'&&s.state!=='garage';
+function hostArduino(c,id){
+  const from=`r4race/${id}/p2`,to=`r4race/${id}/p2in`;
+  p2.pub=m=>c.publish(to,m);
+  c.on('connect',()=>c.subscribe(from));
+  c.on('message',(topic,data)=>{
+    if(topic!==from)return;
+    const q=String(data).split(',');
+    if(q[0]==='bye'){dropP2();return;}
+    if(q[0]!=='D'||q.length!==4||conn)return;   // 手機已佔用時不受理
+    p2.x=q[1]/100;p2.y=q[2]/100;p2.btn=q[3]==='1';p2.seen=Date.now();
+    if(!p2.on){
+      p2.on=true;p2.lcd='';p2.led=-1;p2.prevBtn=p2.btn;
+      if(!p2.s||['menu','garage','lobby'].includes(s.state))asP2(()=>reset('lobby'));   // 比賽中斷線重連則接續
+      $('status').textContent='Arduino 玩家二已加入';
+    }
+  });
+}
+function dropP2(){
+  if(!p2.on)return;
+  p2.on=false;if(opp.out===null)opp.out=opp.pos;
+  $('status').textContent='Arduino 玩家二已離線';
+}
+// 暫時把全域狀態換成玩家二，讓兩人共用同一套遊戲邏輯
+function asP2(fn){
+  const keep={s,g,coins,paint,opp,prevY};
+  const rival=snap(s);
+  s=p2.s;g=g2;coins=p2.coins;paint=(keep.paint+1)%COLORS.length;opp=rival;prevY=p2.prevY;
+  fn();
+  p2.s=s;p2.coins=coins;
+  ({s,g,coins,paint,opp,prevY}=keep);
+}
+const snap=q=>({pos:q.odo,hp:q.hp,out:q.state==='over'?q.odo:null,seen:Date.now()});
+function step(dt,x,y){
+  if(s.state==='count'){s.hold+=dt;if(s.hold>=3){s.state='drive';startOK();}}
+  else if(s.state==='drive'){s.raceT+=dt;drive(dt,x,y);}
+  else if(s.state==='crash'){s.hold+=dt;if(s.hold>1.6)s.state='over';}
+}
+function startRace(){
+  if(p2.on)asP2(()=>reset('count'));
+  reset('count');opp={pos:0,hp:3,out:null,seen:Date.now()};crank();
+}
 if(join){
   document.body.classList.add('guest');mode='race';keys.sw=true;reset('lobby');
   link(join,false);
@@ -196,30 +386,25 @@ function update(dt){
   const sw=input.sw||!!keys.sw,btn=input.btn||!!keys.Space;
   s.t+=dt;
 
-  s.offT=sw?0:s.offT+dt;
-  const press=btn&&!prevBtn,step=y<-.5&&prevY>=-.5?1:y>.5&&prevY<=.5?-1:0;
+  if(p2.on&&Date.now()-p2.seen>4000)dropP2();
+  const p2press=p2.on&&p2.btn&&!p2.prevBtn;p2.prevBtn=p2.btn;
+  const two=duel();
+  if(two)opp=snap(p2.s);
+  const press=btn&&!prevBtn,step1=y<-.5&&prevY>=-.5?1:y>.5&&prevY<=.5?-1:0;
   if(s.state==='menu'||s.state==='garage'){
     const n=items().length;
-    if(step){if(s.state==='menu')menu=(menu+step+n)%n;else{sel=(sel+step+n)%n;note='';}}
+    if(step1){if(s.state==='menu')menu=(menu+step1+n)%n;else{sel=(sel+step1+n)%n;note='';}}
     if(press)choose();
   }else if(s.state==='lobby'){
-    if(!join){if(press&&conn&&conn.open){send({t:'go'});startRace();}else if(x<-.5)reset('menu');}
-  }else if(s.state==='count'){s.hold+=dt;if(s.hold>=3){s.state='drive';startOK();}}
-  else if(s.state==='over'){
-    if(mode==='race'&&opp.out===null&&Date.now()-opp.seen>15000)opp.out=opp.pos;
-    if(press&&!(mode==='race'&&opp.out===null)){if(mode==='race'&&conn&&conn.open)reset('lobby');else if(!join){$('qr').style.display='none';reset('menu');}}
-  }else if(!sw&&s.offT>.2&&mode==='endless')reset('off');
-  else if(s.state==='off'){if(sw)reset('ready');}
-  else if(s.state==='ready'){if(press){s.state='crank';s.hold=0;crank();}}
-  else if(s.state==='crank'){
-    s.hold+=dt;
-    if(!btn||s.hold>=2){
-      if(btn&&Math.random()<.85){s.state='drive';startOK();}
-      else{s.msg=btn?'引擎熄火了，再試一次':'發動失敗：請按住 2 秒';s.state='ready';s.redUntil=s.t+1;startFail();}
+    if(!join){if(press&&(p2.on||conn&&conn.open)){send({t:'go'});startRace();}else if(x<-.5)reset('menu');}
+  }else if(s.state==='over'){
+    if(mode==='race'&&!two&&opp.out===null&&Date.now()-opp.seen>15000)opp.out=opp.pos;
+    if((press||two&&p2press)&&!(mode==='race'&&opp.out===null)){
+      if(mode==='race'&&(p2.on||conn&&conn.open)){reset('lobby');if(p2.on)asP2(()=>reset('lobby'));}
+      else if(!join)reset('menu');
     }
-  }else if(s.state==='drive'){
-    s.raceT+=dt;drive(dt,x,y);
-  }else if(s.state==='crash'){s.hold+=dt;if(s.hold>1.6)s.state='over';}
+  }else step(dt,x,y);
+  if(duel())asP2(()=>{s.t+=dt;step(dt,p2.x,p2.y);prevY=p2.y;p2.prevY=p2.y;});
   if(mode==='race'){
     sendT+=dt;
     if(s.state==='drive'&&sendT>.2){sendT=0;send({t:'s',pos:s.odo,hp:s.hp});}
@@ -230,20 +415,29 @@ function update(dt){
   if(ac){
     const on=s.state==='drive';
     engineGain.gain.setTargetAtTime(on?.12:0,ac.currentTime,.05);
-    engine.frequency.setTargetAtTime(45+Math.abs(s.v)*4+(on&&y>0?y*40:0),ac.currentTime,.1);
+    engine.frequency.setTargetAtTime(45+Math.min(70,Math.abs(s.v))*4+(on&&y>0?y*40:0),ac.currentTime,.1);
   }
 }
 function drive(dt,x,y){
   if(s.stun>0){s.stun-=dt;return;}   // 競速模式撞擊後停 3 秒
   s.slow=Math.max(0,s.slow-dt);
   if(mode==='race')x=Math.max(-1,Math.min(1,x*1.6));   // 搖桿輕推就有較大轉向
-  if(y>.1){if(s.v<0){s.v=2;tone(90,320,.45);}else if(prevY<=.1)tone(90,320,.45);s.v=Math.min(mode==='race'?230/3.6:35+lv(0),s.v+(mode==='race'?20:14+.5*lv(0))*y*dt);}
-  else if(y<-.1)s.v=Math.max(-6,s.v+(s.v>0?28:6)*y*dt);
-  else s.v-=Math.sign(s.v)*Math.min(Math.abs(s.v),3*dt);
-  if(s.slow>0)s.v=Math.min(s.v,15);
-  if(s.v<-.5){beepT-=dt;if(beepT<=0){tone(900,900,.2,0,'square',.15);beepT=.5;}}
+  if(mode==='race'){
+    if(y>.1){if(s.v<0){s.v=2;tone(90,320,.45);}else if(prevY<=.1)tone(90,320,.45);s.v=Math.min(230/3.6,s.v+20*y*dt);}
+    else if(y<-.1)s.v=Math.max(-6,s.v+(s.v>0?28:6)*y*dt);
+    else s.v-=Math.sign(s.v)*Math.min(Math.abs(s.v),3*dt);
+    if(s.slow>0)s.v=Math.min(s.v,15);
+    if(s.v<-.5){beepT-=dt;if(beepT<=0){tone(900,900,.2,0,'square',.15);beepT=.5;}}
+  }else{
+    // 100 km/h 起步，每 500m 加 75，6000m 達到 1000 km/h
+    const top=Math.min(1000,100+75*Math.floor(s.odo/500))/3.6;
+    if(top>s.top&&s.top){tone(500,1500,.35,0,'square',.15);}
+    s.top=top;
+    s.v=Math.min(top,s.v+(30+3*lv(0))*dt);
+  }
+  const px=ppm();s.scroll+=s.v*px*dt;
 
-  s.x=Math.max(70,Math.min(350,s.x+(s.skid>0?x*(mode==='race'?300:160+8*lv(1))+s.drift*80:x*(mode==='race'?440:260+10*lv(1)))*dt));
+  s.x=Math.max(70,Math.min(350,s.x+(s.skid>0?x*(mode==='race'?300:200+8*lv(1))+s.drift*80:x*(mode==='race'?440:340+10*lv(1)))*dt));
   s.pos+=s.v*dt;
   const moved=Math.abs(s.v)*dt;
   s.odo=mode==='race'?Math.max(s.odo,s.pos):s.odo+moved;
@@ -252,7 +446,8 @@ function drive(dt,x,y){
 
   // 障礙物：一次只占一個車道，一定閃得過
   s.skid=Math.max(0,s.skid-dt);
-  if(s.pos+110>s.nextObs){
+  const ahead=mode==='race'?110:600/px;   // 速度越快，看得越遠
+  if(s.pos+ahead>s.nextObs){
     const d=s.nextObs;
     if(Math.abs(d-s.station)>35)
     {
@@ -262,19 +457,19 @@ function drive(dt,x,y){
       const k=Math.random();
       s.objs.push({d,lane,type:k<.45?'cone':k<.7?'rough':'water'});
     }
-    s.nextObs+=mode==='race'?70+Math.random()*60:35+Math.random()*45;   // 競速車速快，障礙拉開
+    s.nextObs+=mode==='race'?70+Math.random()*60:Math.max(35,s.v*.9)+Math.random()*Math.max(45,s.v*.6);   // 競速車速快，障礙拉開
   }
   // 行駛中的車輛：一次一台，它的車道不放固定障礙物
   if(s.pos>s.nextCar&&s.v>15&&!s.objs.some(o=>o.type==='car')){
     let lane=Math.random()*3|0;
     if(lane===s.stLane)lane=(lane+1)%3;
-    s.objs=s.objs.filter(o=>!(o.lane===lane&&o.d>s.pos+90));
-    s.objs.push({d:s.pos+95,lane,type:'car',v:8+Math.random()*6});
+    s.objs=s.objs.filter(o=>!(o.lane===lane&&o.d>s.pos+ahead-20));
+    s.objs.push({d:s.pos+ahead-15,lane,type:'car',v:8+Math.random()*6});
     s.nextCar=s.pos+150+Math.random()*150;
   }
   for(const o of s.objs){
     if(o.type==='car')o.d+=o.v*dt;
-    const oy=CAR_Y-(o.d-s.pos)*PX;
+    const oy=CAR_Y-(o.d-s.pos)*px;
     if(Math.abs(oy-CAR_Y)<(o.type==='car'?88:60)&&Math.abs(LANES[o.lane]-s.x)<(o.type==='car'?50:66)){
       if(o.type==='water'){
         if(!o.hit){o.hit=true;if(mode==='race')s.slow=3;s.skid=.9-.025*lv(1);s.drift=s.x>210?-1:1;s.v*=.8;tone(1200,200,.5,0,'triangle',.3);}
@@ -285,33 +480,34 @@ function drive(dt,x,y){
       s.state='crash';s.flip=true;s.hold=0;return;
     }
   }
-  s.objs=s.objs.filter(o=>o.d>s.pos-30&&(o.type!=='car'||o.d<s.pos+130));
+  s.objs=s.objs.filter(o=>o.d>s.pos-180/px&&(o.type!=='car'||o.d<s.pos+ahead+20));
 
   // 金幣
-  if(s.pos+110>s.nextCoin){
+  if(s.pos+ahead>s.nextCoin){
     s.coinList.push({d:s.nextCoin,lane:Math.random()*3|0});
-    s.nextCoin+=20+Math.random()*25;
+    s.nextCoin+=(20+Math.random()*25)*Math.max(1,s.v/40);
   }
   s.coinList=s.coinList.filter(c=>{
-    if(c.d<s.pos-30||s.objs.some(o=>o.type!=='car'&&o.lane===c.lane&&Math.abs(o.d-c.d)<12))return false;
-    if(Math.abs((c.d-s.pos)*PX)<55&&Math.abs(LANES[c.lane]-s.x)<50){coins++;tone(900,1800,.12,0,'sine',.2);return false;}
+    if(c.d<s.pos-180/px||s.objs.some(o=>o.type!=='car'&&o.lane===c.lane&&Math.abs(o.d-c.d)<12))return false;
+    if(Math.abs((c.d-s.pos)*px)<55&&Math.abs(LANES[c.lane]-s.x)<50){coins++;tone(900,1800,.12,0,'sine',.2);return false;}
     return true;
   });
   // 加油點：間距 450m 起，每次 +75m，上限 900m（小於滿油 1000m）
-  const sy=CAR_Y-(s.station-s.pos)*PX;
+  const sy=CAR_Y-(s.station-s.pos)*px;
   if(Math.abs(sy-CAR_Y)<60&&Math.abs(LANES[s.stLane]-s.x)<80){
     s.fuel=1;s.fills++;
     s.station=s.pos+Math.min(850,450+75*s.fills);
     s.stLane=Math.random()*3|0;
     tone(500,1200,.3,0,'sine');
   }else if(s.station<s.pos-20){       // 錯過了：125m 後再給一次
-    s.station=s.pos+125;s.stLane=Math.random()*3|0;
+    s.station=s.pos+Math.max(125,s.v*2);s.stLane=Math.random()*3|0;
     s.objs=s.objs.filter(o=>o.type==='car'||Math.abs(o.d-s.station)>35);
   }
-  if(s.fuel<=0){s.fuel=0;s.state='over';s.msg='油用完了';startFail();}
+  if(s.fuel<=0){s.fuel=0;s.state='over';startFail();}
 }
 
 // ---------- 畫面 ----------
+const ppm=()=>mode==='race'?PX:Math.min(PX,520/Math.max(s.v,1));
 function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h);}
 function text(t,y,size=24,c='#fff'){
   g.fillStyle=c;g.font=`bold ${size}px "Microsoft JhengHei",sans-serif`;g.textAlign='center';g.fillText(t,210,y);
@@ -331,10 +527,10 @@ function car(){
 }
 function draw(){
   box(0,0,420,640,'#4a8c3a');box(30,0,360,640,'#3d4450');
-  const off=((s.pos*PX)%80+80)%80;
+  const px=ppm(),off=(s.scroll%80+80)%80;
   for(let y=off-80;y<640;y+=80){box(147,Math.round(y),6,40,'#fff');box(267,Math.round(y),6,40,'#fff');}
   for(const o of s.objs){
-    const x=LANES[o.lane],y=Math.round(CAR_Y-(o.d-s.pos)*PX);
+    const x=LANES[o.lane],y=Math.round(CAR_Y-(o.d-s.pos)*px);
     if(o.type==='water'){
       g.fillStyle='#3aa7e8';g.beginPath();g.ellipse(x,y,50,34,0,0,7);g.fill();
       g.fillStyle='#bfe8ff';g.beginPath();g.ellipse(x-14,y-10,18,6,0,0,7);g.fill();
@@ -349,12 +545,12 @@ function draw(){
     }
   }
   for(const c of s.coinList){
-    const x=LANES[c.lane],y=Math.round(CAR_Y-(c.d-s.pos)*PX);
+    const x=LANES[c.lane],y=Math.round(CAR_Y-(c.d-s.pos)*px);
     g.fillStyle='#ffd21f';g.beginPath();g.arc(x,y,16,0,7);g.fill();
     g.fillStyle='#8a5a00';g.font='bold 20px sans-serif';g.textAlign='center';g.fillText('$',x,y+7);
   }
   if(s.state==='drive'){
-    const x=LANES[s.stLane],y=Math.round(CAR_Y-(s.station-s.pos)*PX);
+    const x=LANES[s.stLane],y=Math.round(CAR_Y-(s.station-s.pos)*px);
     box(x-45,y-30,90,60,'#18b85a');g.font='36px sans-serif';g.textAlign='center';g.fillText('⛽',x,y+13);
   }
   car();
@@ -373,18 +569,15 @@ function draw(){
   }
   if(s.state==='lobby'){
     box(20,230,380,160,'#000d');
-    const ok=conn&&conn.open;
-    text(join?(ok?'已連線，等待電腦端開始':netMsg==='主機已離線'?'比賽已中斷':'連線中…'):ok?'手機已連線！按按鈕開始':conn?'手機連線中…':'用手機掃描 QR Code 加入',280,21);
+    const ok=p2.on||conn&&conn.open;
+    text(join?(ok?'已連線，等待電腦端開始':netMsg==='主機已離線'?'比賽已中斷':'連線中…'):p2.on?(g===g2?'等待玩家一開始':'玩家二已加入！按按鈕開始'):ok?'手機已連線！按按鈕開始':conn?'手機連線中…':'掃 QR Code 或用 Arduino 加入',280,21);
     text(netMsg,315,15,'#ff5a4d');
-    if(!join){
+    if(!join&&g!==g2){
       if(location.protocol==='file:')text('請用 GitHub Pages 網址開啟',340,16,'#ff5a4d');
       text('搖桿往左推：返回選單',370,16);
     }
   }
   if(s.state==='count')text(`${Math.ceil(3-s.hold)}`,300,90,'#f2c230');
-  if(s.state==='off')text('請打開電門',300,34);
-  if(s.state==='ready'){text('按住按鈕 2 秒發動',300,30);text(s.msg,345,20,'#f2c230');}
-  if(s.state==='crank'){text('發動中…',300,30);box(110,320,200*Math.min(1,s.hold/2),14,'#f2c230');}
   if(mode==='race'&&s.state==='drive'){
     text(`血量 ${'♥'.repeat(s.hp)}`,70,20,'#ff5a4d');
     text(`對手 ${opp.out===null?'♥'.repeat(opp.hp):'已出局'}　${opp.pos|0} m`,95,18);
@@ -400,11 +593,12 @@ function draw(){
       text(`對手還在開：${opp.pos|0} m`,345,20);text('等待對手結束…',405,18,'#f2c230');
     }else{
       text(result(),230,32,'#ff5a4d');
-      const me=['你',s.odo|0],op=['對手',opp.out|0];
+      const two=duel(),me=[two?(g===g2?'玩家二':'玩家一'):'你',s.odo|0],op=[two?(g===g2?'玩家一':'玩家二'):'對手',opp.out|0];
       (me[1]>=op[1]?[me,op]:[op,me]).forEach((q,i)=>text(`第 ${me[1]===op[1]?1:i+1} 名　${q[0]}　${q[1]} m`,295+i*50,24,i?'#fff':'#ffd21f'));
       text('按下按鈕繼續',420,18,'#f2c230');
     }
   }
+  if(duel())text(g===g2?'玩家二':'玩家一',625,22,'#f2c230');
 }
 
 // ---------- LCD ----------
@@ -416,11 +610,8 @@ function lcdLines(){
   const st=s.state;
   if(st==='menu')return['SELECT MODE','>'+['ENDLESS','RACE','GARAGE'][menu]];
   if(st==='garage')return['GARAGE COIN:'+coins,'>'+['ENGINE','TIRE','TANK','COLOR','BACK'][sel]];
-  if(st==='lobby')return['RACE MODE',conn&&conn.open?'Press to start':'Wait phone'];
+  if(st==='lobby')return['RACE MODE',g===g2?'Wait player 1':p2.on||conn&&conn.open?'Press to start':'Wait player 2'];
   if(st==='count')return['READY...',''];
-  if(st==='off')return['   POWER OFF',''];
-  if(st==='ready')return['SWITCH ON','Hold button 2s'];
-  if(st==='crank')return['Starting...',''];
   if(st==='over'&&mode==='race'){
     if(opp.out===null)return['WAIT OPPONENT',`DIST:${s.odo|0}m`];
     const a=s.odo|0,b=opp.out|0;
@@ -434,16 +625,24 @@ function lcdLines(){
 // LED：1=紅 2=黃 4=綠
 function leds(){
   if(s.state==='count')return 1<<Math.min(2,s.hold|0);        // 3、2、1
-  if(s.state==='crank')return 1<<Math.min(2,s.hold*1.5|0);    // 按住 2 秒依序亮
   if(s.state==='drive'&&s.raceT<1)return 4;                   // 起步綠燈 1 秒
-  if(s.state==='ready'&&s.t<s.redUntil)return 1;              // 發動失敗紅燈
   return 0;
 }
 let ledPrev=-1,lcdT=0,lcdPrev='',last=performance.now();
 function loop(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;
   update(dt);draw();
-  $('qr').style.display=s.state==='lobby'&&!join?'block':'none';
+  const two=duel();
+  $('qr').style.display=s.state==='lobby'&&!join&&!p2.on&&location.protocol!=='file:'?'block':'none';
+  $('c2').style.display=two?'block':'none';document.body.classList.toggle('duel',two);
+  if(two)asP2(()=>{
+    draw();
+    const [a,b]=lcdLines().map(l=>l.slice(0,16).padEnd(16)),L2=leds();
+    if(L2!==p2.led){p2.led=L2;p2.pub(`E|${L2}`);}
+    // 最快 0.2 秒更新一次，每秒補送一次避免漏包
+    if(now-p2.lcdAt>1000||now-p2.lcdAt>200&&a+b!==p2.lcd){p2.lcdAt=now;p2.lcd=a+b;p2.pub(`L|${a}|${b}`);p2.pub(`E|${L2}`);}
+  });
+  music(dt);
   const L=leds();
   if(L!==ledPrev){ledPrev=L;if(writer)writer.write(new TextEncoder().encode(`E|${L}\n`)).catch(()=>{});}
   lcdT+=dt;
@@ -457,7 +656,87 @@ function loop(now){
   }
   requestAnimationFrame(loop);
 }
-requestAnimationFrame(loop);
+$('p2btn').onclick=()=>{
+  initAudio();$('p2btn').blur();host();
+  const p=$('p2panel'),show=p.style.display!=='block';
+  p.style.display=show?'block':'none';$('qr2').style.display='block';
+  $('p2link').href=setupURL();
+  if(show&&!$('qr2').firstChild){
+    if(location.protocol==='file:'||!window.QRCode)$('qr2').textContent='掃碼需用 GitHub Pages 網址開啟';
+    else new QRCode($('qr2'),{text:setupURL(),width:200,height:200});
+  }
+};
+// ---------- 背景音樂 ----------
+const player=new Audio(),tracks={};player.loop=true;player.volume=.5;
+let playing=null,beat=0,beatT=0;
+const store=fn=>{
+  try{
+    const r=indexedDB.open('r4bgm',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('t');
+    r.onsuccess=()=>fn(r.result.transaction('t','readwrite').objectStore('t'));
+  }catch(e){}
+};
+const setTrack=(k,f)=>{if(tracks[k])URL.revokeObjectURL(tracks[k]);tracks[k]=URL.createObjectURL(f);playing=null;};
+for(const el of document.querySelectorAll('[data-bgm]')){
+  const k=el.dataset.bgm;
+  el.onchange=()=>{const f=el.files[0];if(f){initAudio();setTrack(k,f);store(t=>t.put(f,k));el.blur();}};
+  store(t=>{const q=t.get(k);q.onsuccess=()=>q.result&&setTrack(k,q.result);});
+}
+function music(dt){
+  const want=join||s.state==='menu'||s.state==='garage'?null:mode;
+  if(want!==playing){
+    playing=want;player.pause();beat=0;
+    if(want&&tracks[want])player.src=tracks[want];
+  }
+  if(!want)return;
+  if(tracks[want]){if(player.paused&&ac)player.play().catch(()=>{});return;}
+  // 沒有音檔時：恰恰節奏（二、三、恰恰恰）
+  beatT-=dt;
+  if(beatT<=0){
+    beatT+=.25;if(beatT<0)beatT=.25;
+    const i=beat++%8;
+    if(i===0||i===4)tone(110,45,.12,0,'sine',.3);
+    if(i===2||i===4||i>=6)tone(i>=6?520:380,i>=6?480:350,.07,0,'triangle',.18);
+    if(i===7)tone(520,480,.07,.125,'triangle',.18);
+  }
+}
+// ---------- 玩家二設定頁（?arduino=房號）----------
+function showSetup(id){
+  const code=$('p2code').textContent.trim().replace('__ROOM__',id)+'\n';
+  const parts=[['搖桿模組',[['5V','+5V'],['GND','GND'],['A0','VRx'],['A1','VRy']]],
+    ['按鈕',[['D3','一腳'],['GND','另一腳']]],
+    ['紅燈 LED',[['D4','220Ω → 長腳'],['GND','短腳']]],
+    ['黃燈 LED',[['D5','220Ω → 長腳'],['GND','短腳']]],
+    ['綠燈 LED',[['D6','220Ω → 長腳'],['GND','短腳']]],
+    ['LCD 1602（I2C）',[['5V','VCC'],['GND','GND'],['SDA','SDA'],['SCL','SCL']]]];
+  let y=10,svg='';
+  for(const [name,wires] of parts){
+    const h=wires.length*30+34;
+    svg+=`<rect x="420" y="${y}" width="270" height="${h}" rx="6" fill="#eef" stroke="#345"/><text x="432" y="${y+20}" font-weight="bold">${name}</text>`;
+    wires.forEach(([a,b],i)=>{
+      const v=y+44+i*30,col=a==='5V'?'#d22':a==='GND'?'#111':'#1a7fd6';
+      svg+=`<path d="M150 ${v}H420" stroke="${col}" stroke-width="3"/><text x="140" y="${v+5}" text-anchor="end" fill="#fff">${a}</text><text x="432" y="${v+5}">${b}</text>`;
+    });
+    y+=h+10;
+  }
+  document.body.className='setup';
+  document.body.innerHTML=`<h1>玩家二 Arduino 設定</h1>
+<p>需要 Arduino UNO R4 WiFi。多條 5V、GND 請用麵包板的電源軌共接。</p>
+<svg viewBox="0 0 700 ${y}" font-size="15"><rect x="10" y="10" width="150" height="${y-20}" rx="8" fill="#00797d"/><text x="22" y="32" fill="#fff" font-weight="bold">UNO R4 WiFi</text>${svg}</svg>
+<ol><li>在電腦的 Arduino IDE 安裝函式庫「ArduinoMqttClient」與「LiquidCrystal I2C」。</li>
+<li>把程式裡的 WIFI_SSID、WIFI_PASS 改成你的 WiFi 名稱和密碼（要用 2.4GHz，手機熱點也可以）。</li>
+<li>用 USB 上傳到第二塊開發板，之後接任何 USB 電源即可。</li>
+<li>大螢幕進入「競速模式」，這塊板的 LCD 出現 RACE MODE 後，由玩家一按按鈕開始。</li></ol>
+<p><button id="dl">下載程式</button></p><textarea readonly></textarea>`;
+  document.querySelector('textarea').value=code;
+  $('dl').onclick=()=>{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([code],{type:'text/plain'}));a.download='arduino_player2.ino';a.click();
+  };
+}
+const setupId=new URLSearchParams(location.search).get('arduino');
+if(/^[a-z0-9]{8}$/.test(setupId||''))showSetup(setupId);
+else requestAnimationFrame(loop);
 </script>
 </body>
 </html>
