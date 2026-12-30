@@ -164,7 +164,7 @@ $('connect').onclick=async()=>{
     const port=await navigator.serial.requestPort();
     await port.open({baudRate:115200});
     writer=port.writable.getWriter();
-    $('status').textContent='Arduino 已連接';lcdPrev='';
+    $('status').textContent='Arduino 已連接';lcdPrev='';ledPrev=-1;
     const reader=port.readable.pipeThrough(new TextDecoderStream()).getReader();
     let buf='';
     while(true){
@@ -215,7 +215,7 @@ function update(dt){
     s.hold+=dt;
     if(!btn||s.hold>=2){
       if(btn&&Math.random()<.85){s.state='drive';startOK();}
-      else{s.msg=btn?'引擎熄火了，再試一次':'發動失敗：請按住 2 秒';s.state='ready';startFail();}
+      else{s.msg=btn?'引擎熄火了，再試一次':'發動失敗：請按住 2 秒';s.state='ready';s.redUntil=s.t+1;startFail();}
     }
   }else if(s.state==='drive'){
     s.raceT+=dt;drive(dt,x,y);
@@ -431,11 +431,21 @@ function lcdLines(){
   const bar=(blink?'':'#'.repeat(n)).padEnd(8);
   return[`${s.odo|0}m ${mode==='race'?'HP:'+s.hp:'COIN:'+coins}`,`F:${bar} ${Math.max(0,s.station-s.pos)|0}m`];
 }
-let lcdT=0,lcdPrev='',last=performance.now();
+// LED：1=紅 2=黃 4=綠
+function leds(){
+  if(s.state==='count')return 1<<Math.min(2,s.hold|0);        // 3、2、1
+  if(s.state==='crank')return 1<<Math.min(2,s.hold*1.5|0);    // 按住 2 秒依序亮
+  if(s.state==='drive'&&s.raceT<1)return 4;                   // 起步綠燈 1 秒
+  if(s.state==='ready'&&s.t<s.redUntil)return 1;              // 發動失敗紅燈
+  return 0;
+}
+let ledPrev=-1,lcdT=0,lcdPrev='',last=performance.now();
 function loop(now){
   const dt=Math.min(.05,(now-last)/1000);last=now;
   update(dt);draw();
   $('qr').style.display=s.state==='lobby'&&!join?'block':'none';
+  const L=leds();
+  if(L!==ledPrev){ledPrev=L;if(writer)writer.write(new TextEncoder().encode(`E|${L}\n`)).catch(()=>{});}
   lcdT+=dt;
   if(lcdT>.15){
     lcdT=0;
