@@ -486,7 +486,7 @@ function update(dt){
   $('joy').textContent=`搖桿 左右 ${Math.round(x*100)}　前後 ${Math.round(y*100)}`;
   if(ac){
     const on=s.state==='drive';
-    engineGain.gain.setTargetAtTime(on?.12:0,ac.currentTime,.05);
+    engineGain.gain.setTargetAtTime(on?(mode==='endless'?.02:.12):0,ac.currentTime,.05);
     engine.frequency.setTargetAtTime(45+Math.min(70,Math.abs(s.v))*4+(on&&y>0?y*40:0),ac.currentTime,.1);
   }
 }
