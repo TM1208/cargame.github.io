@@ -53,7 +53,7 @@ body.setup textarea{width:100%;height:320px;font:13px monospace}
 #wd .th{font-size:14px;font-weight:bold}
 #wd table{border-collapse:collapse;width:100%}td,th{border:1px solid #aaa;padding:6px 8px;text-align:left}
 #wd li{line-height:1.8}</style>
-<svg viewBox="0 0 680 540">
+<svg viewBox="0 0 680 610">
 <g class="m"><rect x="20" y="30" width="80" height="150" rx="8"/><rect x="580" y="30" width="80" height="150" rx="8"/></g>
 <rect class="box" x="150" y="30" width="390" height="150" rx="8"/>
 <rect class="box" x="20" y="245" width="640" height="240" rx="8"/>
@@ -82,6 +82,11 @@ body.setup textarea{width:100%;height:320px;font:13px monospace}
 </g>
 <text x="78" y="55">VRx</text><text x="78" y="85">VRy</text><text class="th" x="158" y="65">A0</text><text class="th" x="158" y="95">A1</text>
 <text class="th" x="512" y="65">A4</text><text class="th" x="512" y="95">A5</text><text x="586" y="55">SDA</text><text x="586" y="85">SCL</text><text x="221" y="245">電門</text>
+<path fill="none" stroke="#8B4513" stroke-width="3" d="M150 150H10V565H280"/>
+<path fill="none" stroke="#111" stroke-width="3" d="M400 565H672V270H650"/><circle cx="650" cy="270" r="5" fill="#111"/>
+<rect class="m" x="280" y="540" width="120" height="50" rx="8"/>
+<text class="th" x="340" y="570" text-anchor="middle">無源蜂鳴器</text><text class="th" x="158" y="155">8</text>
+<text x="232" y="558">＋ / I/O</text><text x="410" y="558">GND</text>
 </svg>
 <h2>接線表</h2>
 <table>
@@ -89,6 +94,7 @@ body.setup textarea{width:100%;height:320px;font:13px monospace}
 <tr><td>電源軌</td><td>5V → 紅線排；GND → 藍線排</td></tr>
 <tr><td>搖桿</td><td>+5V → 紅線排；GND → 藍線排；VRx → A0；VRy → A1</td></tr>
 <tr><td>LCD (I2C)</td><td>VCC → 紅線排；GND → 藍線排；SDA → A4；SCL → A5</td></tr>
+<tr><td>蜂鳴器（無源）</td><td>模組：I/O → 8、VCC → 紅線排、GND → 藍線排。兩腳型：8 → 1kΩ 電阻 → ＋腳；另一腳 → 藍線排</td></tr>
 <tr><td>電門</td><td>Arduino 2 → 藍線排（拔掉代表關閉）</td></tr>
 <tr><td>按鈕</td><td>插 e10、e12、f10、f12；3 → a10；j12 → 藍線排</td></tr>
 <tr><td>紅燈</td><td>4 → a16；電阻 e16–f16；長腳 g16、短腳 g17；j17 → 藍線排</td></tr>
@@ -102,7 +108,7 @@ body.setup textarea{width:100%;height:320px;font:13px monospace}
 <li>所有線插在麵包板左半部（1～30 欄），電源軌中間是斷開的。</li>
 <li>圖上 Arduino 腳位順序為示意，請認板子上印的字。</li>
 </ul>
-<p>玩家二的板子不使用 2 腳，圖中的「電門」線可以不接。</p></div></template>
+<p>玩家二的板子不使用 2 腳和蜂鳴器，這兩部分可以不接。</p></div></template>
 <script type="text/plain" id="p2code">
 // 玩家二：Arduino UNO R4 WiFi（用內建 WiFi 加入大螢幕的競速模式）
 // 函式庫：ArduinoMqttClient（Arduino）、LiquidCrystal I2C（Frank de Brabander）
@@ -241,7 +247,7 @@ function reset(state){
 }
 reset('menu');
 // 三首預設音樂：mp3 放在和 index.html 同一個資料夾（名稱可改）
-const SONGS=[['愛情的騙子我問你','videoplayback.mp3'],['挪威的森林','伍佰 Wu Bai&China Blue【挪威的森林 Norwegian forest】Official Music Video.mp3'],['愛情恰恰','陳小雲 - 愛情恰恰.mp3']];
+const SONGS=[['音樂一','music1.mp3'],['音樂二','music2.mp3'],['音樂三','music3.mp3']];
 let song=0;try{song=Math.min(2,+localStorage.getItem('r4song')||0);}catch(e){}
 const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
 let netMsg='',mode='endless',paint=0,menu=0,room=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
@@ -486,7 +492,7 @@ function update(dt){
   $('joy').textContent=`搖桿 左右 ${Math.round(x*100)}　前後 ${Math.round(y*100)}`;
   if(ac){
     const on=s.state==='drive';
-    engineGain.gain.setTargetAtTime(on?(mode==='endless'?.01:.12):0,ac.currentTime,.05);
+    engineGain.gain.setTargetAtTime(on?(mode==='endless'?.035:.12):0,ac.currentTime,.05);
     engine.frequency.setTargetAtTime(45+Math.min(70,Math.abs(s.v))*4+(on&&y>0?y*40:0),ac.currentTime,.1);
   }
 }
@@ -741,7 +747,7 @@ $('p2btn').onclick=()=>{
 };
 // ---------- 背景音樂 ----------
 let beat=0,beatT=0;
-const players=SONGS.map(([,file])=>{const a=new Audio(file);a.loop=true;a.volume=.5;a.preload='auto';return a;});
+const players=SONGS.map(([,file])=>{const a=new Audio(file);a.loop=true;a.volume=1;a.preload='auto';return a;});
 // 瀏覽器規定要有操作才能出聲：第一次放開任何按鍵時解鎖
 let unlocked=false;
 function unlock(){
@@ -753,6 +759,21 @@ function unlock(){
 }
 for(const ev of ['pointerup','touchend','keydown'])addEventListener(ev,unlock);
 let syncT=0;
+// 蜂鳴器：抓出正在播放歌曲最明顯的音高，傳給 Arduino（T|頻率）
+let buzzT=0,analyser,spec;const routed=new Set();
+function buzz(dt,a){
+  buzzT-=dt;if(!writer||buzzT>0)return;
+  buzzT=.1;let f=0;
+  if(a.error)f=[[262,330,392,330],[294,370,440,370],[330,262,392,440]][song][beat%4];   // 沒有 mp3 時的備用旋律
+  else if(ac&&ac.state==='running'&&location.protocol!=='file:'){
+    if(!analyser){analyser=ac.createAnalyser();analyser.fftSize=4096;analyser.smoothingTimeConstant=.3;spec=new Uint8Array(analyser.frequencyBinCount);analyser.connect(ac.destination);}
+    if(!routed.has(a)){ac.createMediaElementSource(a).connect(analyser);routed.add(a);}
+    analyser.getByteFrequencyData(spec);
+    const hz=ac.sampleRate/4096;let best=90;
+    for(let i=Math.ceil(220/hz);i<1800/hz;i++)if(spec[i]>best){best=spec[i];f=Math.round(i*hz);}
+  }
+  writer.write(new TextEncoder().encode(`T|${f}\n`)).catch(()=>{});
+}
 let playing=null;
 function music(dt){
   const st=s.state,on=st==='drive'||st==='crash'||mode==='race'&&st==='over'&&opp.out===null;
@@ -762,6 +783,7 @@ function music(dt){
     playing=want;beat=0;syncT=0;
   }
   if(!want)return;
+  buzz(dt,want);
   if(!want.error){
     if(want.paused)want.play().catch(()=>{});
     if(join){syncT-=dt;if(syncT<=0){syncT=1;send({t:'c',a:Date.now()});}}
