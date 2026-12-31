@@ -241,7 +241,7 @@ function reset(state){
 }
 reset('menu');
 // 三首預設音樂：mp3 放在和 index.html 同一個資料夾（名稱可改）
-const SONGS=[['愛情的騙子我問你','videoplayback.mp3'],['挪威的森林','伍佰 Wu Bai&China Blue【挪威的森林 Norwegian forest】Official Music Video.mp3'],['愛情恰恰','陳小雲 - 愛情恰恰.mp3']];
+const SONGS=[['音樂一','music1.mp3'],['音樂二','music2.mp3'],['音樂三','music3.mp3']];
 let song=0;try{song=Math.min(2,+localStorage.getItem('r4song')||0);}catch(e){}
 const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
 let netMsg='',mode='endless',paint=0,menu=0,room=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
@@ -250,7 +250,7 @@ const send=m=>{if(conn&&conn.open)conn.send(m);};
 function items(){
   return s.state==='menu'?['無盡模式','競速模式（雙人對戰）','改車車庫',`背景音樂：${SONGS[song][0]}`]
     :s.state==='music'?[...SONGS.map((t,i)=>(i===song?'✓ ':'')+t[0]),'返回主選單']
-    :[...NAMES.map((n,i)=>`${n} Lv${up[i]}　${up[i]<20?cost(i)+' 幣':'滿級'}`),`車色：${COLORS[paint][0]}`,'返回主選單'];
+    :[`${NAMES[2]} Lv${up[2]}　${up[2]<20?cost(2)+' 幣':'滿級'}`,`車色：${COLORS[paint][0]}`,'返回主選單'];
 }
 function choose(){
   if(s.state==='menu'){
@@ -261,11 +261,11 @@ function choose(){
   }else if(s.state==='music'){
     if(sel<3){song=sel;try{localStorage.setItem('r4song',song);}catch(e){}}
     else reset('menu');
-  }else if(sel<3){
-    if(up[sel]>=20)note='已經滿級';
-    else if(coins<cost(sel))note='金幣不足';
-    else{coins-=cost(sel);up[sel]++;note='升級成功';tone(400,1400,.4,0,'square',.2);}
-  }else if(sel===3)paint=(paint+1)%COLORS.length;
+  }else if(sel===0){
+    if(up[2]>=20)note='已經滿級';
+    else if(coins<cost(2))note='金幣不足';
+    else{coins-=cost(2);up[2]++;note='升級成功';tone(400,1400,.4,0,'square',.2);}
+  }else if(sel===1)paint=(paint+1)%COLORS.length;
   else reset('menu');
 }
 cv.onpointerdown=e=>{
@@ -299,6 +299,14 @@ function link(id,isHost){
     seen=Date.now();netMsg='';
     if(!conn){conn=api;$('status').textContent='手機連線成功';}
     if(m.t==='hi')api.send({t:'ok'});
+    else if(m.t==='c'&&isHost){const a=players[song];api.send({t:'C',a:m.a,mt:a.paused?null:a.currentTime});}
+    else if(m.t==='C'&&!isHost){
+      const a=players[song],lag=(Date.now()-m.a)/2000;
+      if(m.mt!==null&&!a.paused&&a.duration&&lag<1.5){
+        const target=(m.mt+lag)%a.duration;
+        if(Math.abs(a.currentTime-target)>.12)a.currentTime=target;
+      }
+    }
     else if(m.t==='go'){song=m.song||0;startRace();}
     else if(m.t==='s'){opp.pos=m.pos;opp.hp=m.hp;opp.seen=Date.now();}
     else if(m.t==='out'){opp.out=opp.pos=m.dist;opp.hp=0;}
@@ -674,7 +682,7 @@ function lcdLines(){
   const st=s.state;
   if(st==='menu')return['SELECT MODE','>'+['ENDLESS','RACE','GARAGE','MUSIC'][menu]];
   if(st==='music')return['SELECT MUSIC','>'+(sel<3?'SONG '+(sel+1):'BACK')];
-  if(st==='garage')return['GARAGE COIN:'+coins,'>'+['ENGINE','TIRE','TANK','COLOR','BACK'][sel]];
+  if(st==='garage')return['GARAGE COIN:'+coins,'>'+['TANK','COLOR','BACK'][sel]];
   if(st==='lobby')return['RACE MODE',g===g2?'Wait player 1':p2.on||conn&&conn.open?'Press to start':'Wait player 2'];
   if(st==='count')return['READY...',''];
   if(st==='over'&&mode==='race'){
@@ -734,18 +742,31 @@ $('p2btn').onclick=()=>{
 // ---------- 背景音樂 ----------
 let beat=0,beatT=0;
 const players=SONGS.map(([,file])=>{const a=new Audio(file);a.loop=true;a.volume=.5;a.preload='auto';return a;});
-// 瀏覽器規定：使用者先點一下畫面，之後才能自動播放
-addEventListener('pointerdown',()=>{initAudio();for(const a of players){a.muted=true;a.play().then(()=>{a.pause();a.currentTime=0;a.muted=false;}).catch(()=>{a.muted=false;});}},{once:true});
+// 瀏覽器規定要有操作才能出聲：第一次放開任何按鍵時解鎖
+let unlocked=false;
+function unlock(){
+  initAudio();if(unlocked)return;unlocked=true;
+  for(const a of players){
+    if(a===playing){a.play().catch(()=>{unlocked=false;});continue;}
+    a.muted=true;a.play().then(()=>{if(a!==playing){a.pause();a.currentTime=0;}a.muted=false;}).catch(()=>{a.muted=false;unlocked=false;});
+  }
+}
+for(const ev of ['pointerup','touchend','keydown'])addEventListener(ev,unlock);
+let syncT=0;
 let playing=null;
 function music(dt){
   const st=s.state,on=st==='drive'||st==='crash'||mode==='race'&&st==='over'&&opp.out===null;
   const want=on?players[song]:null;
   if(want!==playing){
     if(playing){playing.pause();playing.currentTime=0;}
-    playing=want;beat=0;
+    playing=want;beat=0;syncT=0;
   }
   if(!want)return;
-  if(!want.error){if(want.paused)want.play().catch(()=>{});return;}
+  if(!want.error){
+    if(want.paused)want.play().catch(()=>{});
+    if(join){syncT-=dt;if(syncT<=0){syncT=1;send({t:'c',a:Date.now()});}}
+    return;
+  }
   // 找不到 mp3 時播放內建節奏
   beatT-=dt;
   if(beatT<=0){
