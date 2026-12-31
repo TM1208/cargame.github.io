@@ -247,7 +247,7 @@ function reset(state){
 }
 reset('menu');
 // 三首預設音樂：mp3 放在和 index.html 同一個資料夾（名稱可改）
-const SONGS=[['音樂一','music1.mp3'],['音樂二','music2.mp3'],['音樂三','music3.mp3']];
+const SONGS=[['愛情的騙子我問你','videoplayback.mp3'],['挪威的森林','伍佰 Wu Bai&China Blue【挪威的森林 Norwegian forest】Official Music Video.mp3'],['愛情恰恰','陳小雲 - 愛情恰恰.mp3']];
 let song=0;try{song=Math.min(2,+localStorage.getItem('r4song')||0);}catch(e){}
 const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
 let netMsg='',mode='endless',paint=0,menu=0,room=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
