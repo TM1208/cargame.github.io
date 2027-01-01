@@ -247,7 +247,7 @@ function reset(state){
 }
 reset('menu');
 // 三首預設音樂：mp3 放在和 index.html 同一個資料夾（名稱可改）
-const SONGS=[['愛情的騙子我問你','videoplayback.mp3'],['挪威的森林','伍佰 Wu Bai&China Blue【挪威的森林 Norwegian forest】Official Music Video.mp3'],['愛情恰恰','陳小雲 - 愛情恰恰.mp3']];
+const SONGS=[['音樂一','music1.mp3'],['音樂二','music2.mp3'],['音樂三','music3.mp3']];
 let song=0;try{song=Math.min(2,+localStorage.getItem('r4song')||0);}catch(e){}
 const COLORS=[['紅','#e63b2e'],['藍','#1e7be0'],['黑','#111'],['金','#d9a400'],['粉','#ff6fb5']];
 let netMsg='',mode='endless',paint=0,menu=0,room=null,conn=null,opp={pos:0,hp:3,out:null},sendT=0;
@@ -255,7 +255,7 @@ const join=new URLSearchParams(location.search).get('join');
 const send=m=>{if(conn&&conn.open)conn.send(m);};
 function items(){
   return s.state==='menu'?['無盡模式','競速模式（雙人對戰）','改車車庫',`背景音樂：${SONGS[song][0]}`]
-    :s.state==='music'?[...SONGS.map((t,i)=>(i===song?'✓ ':'')+t[0]),'返回主選單']
+    :s.state==='music'?[...SONGS.map((t,i)=>(i===song?'✓ ':'')+t[0]),`蜂鳴器：${buzzOn?'開':'關'}`,'返回主選單']
     :[`${NAMES[2]} Lv${up[2]}　${up[2]<20?cost(2)+' 幣':'滿級'}`,`車色：${COLORS[paint][0]}`,'返回主選單'];
 }
 function choose(){
@@ -266,6 +266,7 @@ function choose(){
     else{reset('music');sel=song;}
   }else if(s.state==='music'){
     if(sel<3){song=sel;try{localStorage.setItem('r4song',song);}catch(e){}}
+    else if(sel===3){buzzOn=!buzzOn;sendTone(0);try{localStorage.setItem('r4buzz',buzzOn?'1':'0');}catch(e){}}
     else reset('menu');
   }else if(sel===0){
     if(up[2]>=20)note='已經滿級';
@@ -643,7 +644,7 @@ function draw(){
     text(s.state==='menu'?'公路賽車':s.state==='music'?'背景音樂':`改車車庫　金幣 ${coins}`,120,30,'#ffd21f');
     const k=s.state==='menu'?menu:sel;
     items().forEach((n,i)=>{box(40,155+i*60,340,48,i===k?'#f2c230':'#345');text(n,186+i*60,19,i===k?'#000':'#fff');});
-    text(s.state==='menu'?'無盡：撞到才結束　競速：3 格血':s.state==='music'?'比賽開始才會播放':note,530,15);
+    text(s.state==='menu'?'無盡：撞到才結束　競速：3 格血':s.state==='music'?(midis[song]?'遊戲開始才會播放':`尚未讀到 music${song+1}.mid`):note,530,15);
   }
   if(s.state==='lobby'){
     box(20,230,380,160,'#000d');
@@ -687,7 +688,7 @@ function result(){
 function lcdLines(){
   const st=s.state;
   if(st==='menu')return['SELECT MODE','>'+['ENDLESS','RACE','GARAGE','MUSIC'][menu]];
-  if(st==='music')return['SELECT MUSIC','>'+(sel<3?'SONG '+(sel+1):'BACK')];
+  if(st==='music')return['SELECT MUSIC','>'+(sel<3?'SONG '+(sel+1):sel===3?'BUZZER '+(buzzOn?'ON':'OFF'):'BACK')];
   if(st==='garage')return['GARAGE COIN:'+coins,'>'+['TANK','COLOR','BACK'][sel]];
   if(st==='lobby')return['RACE MODE',g===g2?'Wait player 1':p2.on||conn&&conn.open?'Press to start':'Wait player 2'];
   if(st==='count')return['READY...',''];
@@ -759,20 +760,57 @@ function unlock(){
 }
 for(const ev of ['pointerup','touchend','keydown'])addEventListener(ev,unlock);
 let syncT=0;
-// 蜂鳴器：抓出正在播放歌曲最明顯的音高，傳給 Arduino（T|頻率）
-let buzzT=0,analyser,spec;const routed=new Set();
-function buzz(dt,a){
-  buzzT-=dt;if(!writer||buzzT>0)return;
-  buzzT=.1;let f=0;
-  if(a.error)f=[[262,330,392,330],[294,370,440,370],[330,262,392,440]][song][beat%4];   // 沒有 mp3 時的備用旋律
-  else if(ac&&ac.state==='running'&&location.protocol!=='file:'){
-    if(!analyser){analyser=ac.createAnalyser();analyser.fftSize=4096;analyser.smoothingTimeConstant=.3;spec=new Uint8Array(analyser.frequencyBinCount);analyser.connect(ac.destination);}
-    if(!routed.has(a)){ac.createMediaElementSource(a).connect(analyser);routed.add(a);}
-    analyser.getByteFrequencyData(spec);
-    const hz=ac.sampleRate/4096;let best=90;
-    for(let i=Math.ceil(220/hz);i<1800/hz;i++)if(spec[i]>best){best=spec[i];f=Math.round(i*hz);}
+// 蜂鳴器：讀取 music1.mid～music3.mid（單音：取同時間最高的音，略過鼓組）
+function parseMidi(buf){
+  const d=new Uint8Array(buf);let p=0;
+  const u=n=>{let v=0;while(n--)v=v*256+d[p++];return v;};
+  const vlq=()=>{let v=0,b;do{b=d[p++];v=v*128+(b&127);}while(b&128);return v;};
+  if(u(4)!==0x4D546864)throw new Error('not midi');
+  const hl=u(4);u(2);const tracks=u(2),div=u(2);p=8+hl;
+  const ev=[];
+  for(let t=0;t<tracks&&p<d.length;t++){
+    const id=u(4),len=u(4),end=p+len;
+    if(id!==0x4D54726B){p=end;t--;continue;}
+    let tick=0,st=0;
+    while(p<end){
+      tick+=vlq();
+      if(d[p]&128)st=d[p++];
+      if(st===255){const type=d[p++],n=vlq();if(type===0x51)ev.push({tick,tempo:d[p]*65536+d[p+1]*256+d[p+2]});p+=n;}
+      else if(st===240||st===247){const n=vlq();p+=n;}
+      else{
+        const k=st&240,a=d[p++],b=k===192||k===208?0:d[p++];
+        if((k===144||k===128)&&(st&15)!==9)ev.push({tick,note:a,key:(st&15)*128+a,on:k===144&&b>0});
+      }
+    }
+    p=end;
   }
-  writer.write(new TextEncoder().encode(`T|${f}\n`)).catch(()=>{});
+  ev.sort((a,b)=>a.tick-b.tick);
+  let sec=0,last=0,tempo=500000;const held=new Map(),list=[[0,0]];
+  for(const e of ev){
+    sec+=(e.tick-last)*(div&32768?1/((256-(div>>8))*(div&255)):tempo/1e6/div);last=e.tick;
+    if(e.tempo){tempo=e.tempo;continue;}
+    if(e.on)held.set(e.key,e.note);else held.delete(e.key);
+    const top=held.size?Math.max(...held.values()):0;
+    const f=top?Math.max(31,Math.round(440*2**((top-69)/12))):0;
+    if(list[list.length-1][0]===sec)list[list.length-1][1]=f;else list.push([sec,f]);
+  }
+  return {list,length:Math.max(sec,.1)};
+}
+const midis=[null,null,null];
+let buzzOn=true;try{buzzOn=localStorage.getItem('r4buzz')!=='0';}catch(e){}
+if(typeof fetch==='function')SONGS.forEach((q,i)=>fetch(`music${i+1}.mid`,{cache:'no-store'}).then(res=>res.ok?res.arrayBuffer():Promise.reject()).then(b=>midis[i]=parseMidi(b)).catch(()=>{}));
+let buzzT=0,buzzClock=0,buzzF=-1;
+function sendTone(f){if(writer)writer.write(new TextEncoder().encode(`T|${f}\n`)).catch(()=>{});}
+function buzz(dt,a){
+  buzzClock+=dt;buzzT-=dt;
+  const m=midis[song];let f=0;
+  if(buzzOn&&m){
+    const t=(a.error||a.paused?buzzClock:a.currentTime)%m.length;   // 跟著 mp3 的播放位置
+    let lo=0,hi=m.list.length-1;
+    while(lo<hi){const mid=(lo+hi+1)>>1;if(m.list[mid][0]<=t)lo=mid;else hi=mid-1;}
+    f=m.list[lo][1];
+  }
+  if(f!==buzzF||buzzT<=0){buzzF=f;buzzT=.1;sendTone(f);}
 }
 let playing=null;
 function music(dt){
@@ -780,7 +818,7 @@ function music(dt){
   const want=on?players[song]:null;
   if(want!==playing){
     if(playing){playing.pause();playing.currentTime=0;}
-    playing=want;beat=0;syncT=0;
+    playing=want;beat=0;syncT=0;buzzClock=0;buzzF=-1;
   }
   if(!want)return;
   buzz(dt,want);
