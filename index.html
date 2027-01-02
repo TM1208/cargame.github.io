@@ -799,10 +799,11 @@ function parseMidi(buf){
 const midis=[null,null,null];
 // 蜂鳴器對齊 mp3：mp3 秒數 = start + MIDI 秒數 × stretch；key = 升幾個半音
 const SYNC=[
-  {start:20, stretch:1.0000, key:0},  // 愛情的騙子我問你
-  {start:-15,stretch:1.025, key:0},   // 挪威的森林
-  {start:-12, stretch:1.040, key:0},   // 愛情恰恰
+  {start:15.39,stretch:1.0176,key:1},   // 愛情的騙子我問你
+  {start:-3.20,stretch:1.025, key:0},   // 挪威的森林
+  {start:0.00, stretch:1.040, key:0},   // 愛情恰恰
 ];
+const SKIP_INTRO=true;   // true = 跳過 MIDI 沒有音符的前奏；false = 從 mp3 開頭播
 const LEAD=0.05;   // 蜂鳴器整體偏慢就加大，偏快就改小（秒）
 let buzzOn=true;try{buzzOn=localStorage.getItem('r4buzz')!=='0';}catch(e){}
 if(typeof fetch==='function')SONGS.forEach((q,i)=>fetch(`music${i+1}.mid`,{cache:'no-store'}).then(res=>res.ok?res.arrayBuffer():Promise.reject()).then(b=>midis[i]=parseMidi(b)).catch(()=>{}));
@@ -827,6 +828,11 @@ function music(dt){
   if(want!==playing){
     if(playing){playing.pause();playing.currentTime=0;}
     playing=want;beat=0;syncT=0;buzzClock=0;buzzF=-1;
+    const m=midis[song];
+    if(playing&&m&&buzzOn&&SKIP_INTRO){
+      const q=SYNC[song],first=m.list.find(n=>n[1]>0);
+      if(first)playing.currentTime=buzzClock=Math.max(0,q.start+q.stretch*first[0]-.5);
+    }
   }
   if(!want)return;
   buzz(dt,want);
