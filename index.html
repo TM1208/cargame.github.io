@@ -797,6 +797,13 @@ function parseMidi(buf){
   return {list,length:Math.max(sec,.1)};
 }
 const midis=[null,null,null];
+// 蜂鳴器對齊 mp3：mp3 秒數 = start + MIDI 秒數 × stretch；key = 升幾個半音
+const SYNC=[
+  {start:15.39,stretch:1.0176,key:1},   // 愛情的騙子我問你
+  {start:-3.20,stretch:1.025, key:0},   // 挪威的森林
+  {start:0.00, stretch:1.040, key:0},   // 愛情恰恰
+];
+const LEAD=0.05;   // 蜂鳴器整體偏慢就加大，偏快就改小（秒）
 let buzzOn=true;try{buzzOn=localStorage.getItem('r4buzz')!=='0';}catch(e){}
 if(typeof fetch==='function')SONGS.forEach((q,i)=>fetch(`music${i+1}.mid`,{cache:'no-store'}).then(res=>res.ok?res.arrayBuffer():Promise.reject()).then(b=>midis[i]=parseMidi(b)).catch(()=>{}));
 let buzzT=0,buzzClock=0,buzzF=-1;
@@ -805,10 +812,11 @@ function buzz(dt,a){
   buzzClock+=dt;buzzT-=dt;
   const m=midis[song];let f=0;
   if(buzzOn&&m){
-    const t=(a.error||a.paused?buzzClock:a.currentTime)%m.length;   // 跟著 mp3 的播放位置
+    const q=SYNC[song],now=a.error||a.paused?buzzClock:a.currentTime+LEAD;
+    const t=(now-q.start)/q.stretch;   // 換算成 MIDI 的時間，範圍外保持安靜
     let lo=0,hi=m.list.length-1;
     while(lo<hi){const mid=(lo+hi+1)>>1;if(m.list[mid][0]<=t)lo=mid;else hi=mid-1;}
-    f=m.list[lo][1];
+    f=t>=0&&t<m.length?Math.round(m.list[lo][1]*2**(q.key/12)):0;
   }
   if(f!==buzzF||buzzT<=0){buzzF=f;buzzT=.1;sendTone(f);}
 }
