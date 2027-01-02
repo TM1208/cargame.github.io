@@ -255,7 +255,7 @@ const join=new URLSearchParams(location.search).get('join');
 const send=m=>{if(conn&&conn.open)conn.send(m);};
 function items(){
   return s.state==='menu'?['無盡模式','競速模式（雙人對戰）','改車車庫',`背景音樂：${SONGS[song][0]}`]
-    :s.state==='music'?[...SONGS.map((t,i)=>(i===song?'✓ ':'')+t[0]),`蜂鳴器：${buzzOn?'開':'關'}`,'返回主選單']
+    :s.state==='music'?[...SONGS.map((t,i)=>(i===song?'✓ ':'')+t[0]),`蜂鳴器：${buzzOn?'開':'關'}`,`MIDI 開頭空白：${trim?'跳過':'保留'}`,'返回主選單']
     :[`${NAMES[2]} Lv${up[2]}　${up[2]<20?cost(2)+' 幣':'滿級'}`,`車色：${COLORS[paint][0]}`,'返回主選單'];
 }
 function choose(){
@@ -267,6 +267,7 @@ function choose(){
   }else if(s.state==='music'){
     if(sel<3){song=sel;try{localStorage.setItem('r4song',song);}catch(e){}}
     else if(sel===3){buzzOn=!buzzOn;sendTone(0);try{localStorage.setItem('r4buzz',buzzOn?'1':'0');}catch(e){}}
+    else if(sel===4){trim=!trim;try{localStorage.setItem('r4trim',trim?'1':'0');}catch(e){}}
     else reset('menu');
   }else if(sel===0){
     if(up[2]>=20)note='已經滿級';
@@ -688,7 +689,7 @@ function result(){
 function lcdLines(){
   const st=s.state;
   if(st==='menu')return['SELECT MODE','>'+['ENDLESS','RACE','GARAGE','MUSIC'][menu]];
-  if(st==='music')return['SELECT MUSIC','>'+(sel<3?'SONG '+(sel+1):sel===3?'BUZZER '+(buzzOn?'ON':'OFF'):'BACK')];
+  if(st==='music')return['SELECT MUSIC','>'+(sel<3?'SONG '+(sel+1):sel===3?'BUZZER '+(buzzOn?'ON':'OFF'):sel===4?'SKIP BLANK '+(trim?'ON':'OFF'):'BACK')];
   if(st==='garage')return['GARAGE COIN:'+coins,'>'+['TANK','COLOR','BACK'][sel]];
   if(st==='lobby')return['RACE MODE',g===g2?'Wait player 1':p2.on||conn&&conn.open?'Press to start':'Wait player 2'];
   if(st==='count')return['READY...',''];
@@ -797,6 +798,7 @@ function parseMidi(buf){
   return {list,length:Math.max(sec,.1)};
 }
 const midis=[null,null,null];
+let trim=true;try{trim=localStorage.getItem('r4trim')!=='0';}catch(e){}   // true = 開始就出聲
 // 蜂鳴器對齊 mp3：mp3 秒數 = start + MIDI 秒數 × stretch；key = 升幾個半音
 let buzzOn=true;try{buzzOn=localStorage.getItem('r4buzz')!=='0';}catch(e){}
 if(typeof fetch==='function')SONGS.forEach((q,i)=>fetch(`music${i+1}.mid`,{cache:'no-store'}).then(res=>res.ok?res.arrayBuffer():Promise.reject()).then(b=>midis[i]=parseMidi(b)).catch(()=>{}));
@@ -807,7 +809,8 @@ function buzz(dt,a){
   const m=midis[song];let f=0;
   if(buzzOn&&m){
     // mp3 和 MIDI 都從 0 秒開始，照 MIDI 檔原本的時間播放（空白也保留）
-    const t=a.error||a.paused?buzzClock:a.currentTime;
+    const first=trim&&m.list.find(n=>n[1]>0);
+    const t=(a.error||a.paused?buzzClock:a.currentTime)+(first?first[0]:0);   // 從第一個音開始播
     let lo=0,hi=m.list.length-1;
     while(lo<hi){const mid=(lo+hi+1)>>1;if(m.list[mid][0]<=t)lo=mid;else hi=mid-1;}
     f=t<m.length?m.list[lo][1]:0;
