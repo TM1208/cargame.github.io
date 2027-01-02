@@ -644,7 +644,7 @@ function draw(){
     text(s.state==='menu'?'公路賽車':s.state==='music'?'背景音樂':`改車車庫　金幣 ${coins}`,120,30,'#ffd21f');
     const k=s.state==='menu'?menu:sel;
     items().forEach((n,i)=>{box(40,155+i*60,340,48,i===k?'#f2c230':'#345');text(n,186+i*60,19,i===k?'#000':'#fff');});
-    text(s.state==='menu'?'無盡：撞到才結束　競速：3 格血':s.state==='music'?(midis[song]?'遊戲開始才會播放':`尚未讀到 music${song+1}.mid`):note,530,15);
+    text(s.state==='menu'?'無盡：撞到才結束　競速：3 格血':s.state==='music'?(midis[song]?'遊戲開始才會播放':`尚未讀到 sync_adjusted_music${song+1}.mid`):note,530,15);
   }
   if(s.state==='lobby'){
     box(20,230,380,160,'#000d');
@@ -798,15 +798,15 @@ function parseMidi(buf){
 }
 const midis=[null,null,null];
 // 蜂鳴器對齊 mp3：mp3 秒數 = start + MIDI 秒數 × stretch；key = 升幾個半音
-const SYNC=[
-  {start:15.39,stretch:1.0176,key:1},   // 愛情的騙子我問你
-  {start:-3.20,stretch:1.025, key:0},   // 挪威的森林
-  {start:0.00, stretch:1.040, key:0},   // 愛情恰恰
+const SYNC=[   // sync_adjusted 檔案的時間就是 mp3 時間，所以 start 0、stretch 1
+  {start:0,stretch:1,key:1},   // 愛情的騙子我問你
+  {start:0,stretch:1,key:0},   // 挪威的森林
+  {start:0,stretch:1,key:0},   // 愛情恰恰
 ];
 const SKIP_INTRO=true;   // true = 跳過 MIDI 沒有音符的前奏；false = 從 mp3 開頭播
 const LEAD=0.05;   // 蜂鳴器整體偏慢就加大，偏快就改小（秒）
 let buzzOn=true;try{buzzOn=localStorage.getItem('r4buzz')!=='0';}catch(e){}
-if(typeof fetch==='function')SONGS.forEach((q,i)=>fetch(`music${i+1}.mid`,{cache:'no-store'}).then(res=>res.ok?res.arrayBuffer():Promise.reject()).then(b=>midis[i]=parseMidi(b)).catch(()=>{}));
+if(typeof fetch==='function')SONGS.forEach((q,i)=>fetch(`sync_adjusted_music${i+1}.mid`,{cache:'no-store'}).then(res=>res.ok?res.arrayBuffer():Promise.reject()).then(b=>midis[i]=parseMidi(b)).catch(()=>{}));
 let buzzT=0,buzzClock=0,buzzF=-1;
 function sendTone(f){if(writer)writer.write(new TextEncoder().encode(`T|${f}\n`)).catch(()=>{});}
 function buzz(dt,a){
